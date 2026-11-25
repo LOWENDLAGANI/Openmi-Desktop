@@ -110,6 +110,21 @@ impl AgentSession {
         self.config.model = model.into();
     }
 
+    /// Replaces the LLM client (e.g., to attach a refreshed Supabase JWT before a turn).
+    pub fn set_llm(&mut self, llm: Arc<dyn LlmClient>) {
+        self.llm = llm;
+    }
+
+    /// Resets conversation history back to the fresh system prompt while keeping the ConPTY alive.
+    pub fn clear_history(&mut self) {
+        let sys = ContextBuilder::build_system_message(
+            self.path_guard.root(),
+            self.terminal.shell(),
+            self.config.permission_mode,
+        );
+        self.messages = vec![sys];
+    }
+
     /// Returns a shared handle to the live ConPTY terminal (for UI `xterm.js` streaming & Take Over).
     pub fn terminal(&self) -> Arc<PtyTerminal> {
         Arc::clone(&self.terminal)

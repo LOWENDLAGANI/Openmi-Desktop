@@ -3,11 +3,36 @@ name = "openmi-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Tauri 2 desktop shell, IPC commands, and event streaming for Openmi Desktop (wired in Phase 4)."
+description = "Tauri 2 desktop shell, IPC commands, and event streaming for Openmi Desktop."
+
+[lib]
+name = "openmi_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "openmi-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
+async-trait.workspace = true
+base64.workspace = true
 openmi-checkpoints.workspace = true
 openmi-core.workspace = true
 openmi-platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
