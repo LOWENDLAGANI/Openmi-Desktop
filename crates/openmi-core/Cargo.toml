@@ -1,0 +1,27 @@
+[package]
+name = "openmi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core agent loop, tool registry, SSE streaming client, context builder, and loop caps for Openmi."
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+grep-matcher.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+ignore.workspace = true
+openmi-platform.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

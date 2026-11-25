@@ -1,0 +1,13 @@
+[package]
+name = "openmi-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri 2 desktop shell, IPC commands, and event streaming for Openmi Desktop (wired in Phase 4)."
+
+[dependencies]
+openmi-checkpoints.workspace = true
+openmi-core.workspace = true
+openmi-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true

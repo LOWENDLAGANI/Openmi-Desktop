@@ -1,0 +1,23 @@
+[package]
+name = "openmi-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows-first platform primitives for Openmi Desktop: Path Guard, atomic file I/O, ConPTY, and Job Objects."
+
+[dependencies]
+portable-pty.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,23 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+dist/
+ui/dist/
+ui/node_modules/
+
+# Tauri
+crates/openmi-desktop/gen/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Env & secrets
+.env
+.env.local
+.env.*.local

@@ -1,0 +1,24 @@
+[package]
+name = "openmi-checkpoints"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Automatic pre-run checkpoints (Git hidden refs and non-Git local object store), diffing, and Undo."
+
+[dependencies]
+git2.workspace = true
+openmi-core.workspace = true
+openmi-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
