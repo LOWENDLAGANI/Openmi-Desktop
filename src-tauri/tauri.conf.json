@@ -56,7 +56,7 @@
       }
     },
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFJFUExBQ0VfV0lUSF9SRUFMX1JVU1RfTUlOSVNJR05fUFVCS0VZCg==",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkyRDMxQkJEMTBBMzA2RUMKUldUc0JxTVF2UnZUa3JnMGlnNytzTU96aUwvN0dqTnN1R1RmU1V6c3NBdFh0RitsWXY2UWJKOS8K",
       "endpoints": [
         "https://github.com/LOWENDLAGANI/Openmi-Desktop/releases/latest/download/latest.json"
       ],
