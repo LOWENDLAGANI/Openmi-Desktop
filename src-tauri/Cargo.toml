@@ -1,0 +1,57 @@
+[package]
+name = "openmi-desktop"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Openmi Desktop — Tauri v2 Windows coding studio host linking openmi-core, openmi-client, openmi-checkpoints, and openmi-platform."
+
+[lib]
+name = "openmi_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "openmi-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+openmi-checkpoints = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
+openmi-client = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
+openmi-core = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
+openmi-platform = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
+opener = "0.9"
+portable-pty = "0.9"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "4.2", default-features = false, features = ["windows-native-keyring-store"] }
+
+[dev-dependencies]
+tempfile = "3"

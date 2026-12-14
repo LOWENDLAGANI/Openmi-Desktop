@@ -1,0 +1,149 @@
+name: Release Windows x64 (Unsigned v1 / SignPath-ready)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 1. Build NSIS installer & portable zip (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies & run tests
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+
+      - name: Run Rust host tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Tauri v2 NSIS installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build --target x86_64-pc-windows-msvc
+
+      - name: Package portable zip & stage unsigned artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $nsis = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "release-artifacts/Openmi-Desktop_${version}_x64-setup.exe"
+          }
+          $sig = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig" | Select-Object -First 1
+          if ($sig) {
+            Copy-Item $sig.FullName "release-artifacts/Openmi-Desktop_${version}_x64-setup.exe.sig"
+          }
+          $bin = "src-tauri/target/x86_64-pc-windows-msvc/release/openmi-desktop.exe"
+          if (Test-Path $bin) {
+            Compress-Archive -Path $bin, "LICENSE", "README.md" -DestinationPath "release-artifacts/Openmi-Desktop_${version}_x64-portable.zip" -Force
+          }
+          Get-ChildItem release-artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-artifacts
+          path: release-artifacts/*
+
+  sign:
+    name: 2. Sign binaries (v1 passthrough / SignPath Foundation gate)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-artifacts
+          path: release-artifacts
+
+      - name: SignPath Foundation signing gate (optional)
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ]; then
+            echo "SignPath token configured — enable SignPath/github-action-submit-signing-request here once enrolled."
+          else
+            echo "Unsigned v1 passthrough: SIGNPATH_API_TOKEN not set."
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts/*
+
+  publish:
+    name: 3. Compute SHA256SUMS, latest.json & publish GitHub Release
+    needs: sign
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+
+      - name: Generate SHA256SUMS.txt and updater latest.json
+        run: |
+          cd release-artifacts
+          sha256sum *.exe *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          VERSION=$(node -p "require('../package.json').version")
+          TAG="${GITHUB_REF_NAME:-v${VERSION}}"
+          EXE_FILE=$(ls *-setup.exe | head -n 1)
+          SIG_CONTENT=""
+          if [ -f "${EXE_FILE}.sig" ]; then
+            SIG_CONTENT=$(cat "${EXE_FILE}.sig")
+          fi
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          DOWNLOAD_URL="https://github.com/LOWENDLAGANI/Openmi-Desktop/releases/download/${TAG}/${EXE_FILE}"
+
+          node -e '
+            const fs = require("fs");
+            const payload = {
+              version: process.env.VERSION,
+              notes: "Openmi Desktop " + process.env.TAG + " (unsigned v1 build — verify with SHA256SUMS.txt).",
+              pub_date: process.env.PUB_DATE,
+              platforms: {
+                "windows-x86_64": {
+                  signature: process.env.SIG_CONTENT,
+                  url: process.env.DOWNLOAD_URL
+                }
+              }
+            };
+            fs.writeFileSync("latest.json", JSON.stringify(payload, null, 2) + "\n");
+          ' VERSION="$VERSION" TAG="$TAG" PUB_DATE="$PUB_DATE" SIG_CONTENT="$SIG_CONTENT" DOWNLOAD_URL="$DOWNLOAD_URL"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="${GITHUB_REF_NAME:-v${VERSION}}"
+          gh release create "$TAG" release-artifacts/* \
+            --title "Openmi Desktop ${TAG}" \
+            --notes "Openmi Desktop ${TAG} for Windows x64 (NSIS per-user installer + portable ZIP). Verify downloads using SHA256SUMS.txt." \
+            --latest || gh release upload "$TAG" release-artifacts/* --clobber

@@ -1,0 +1,227 @@
+import React, { useEffect, useState } from "react";
+import { KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ipc } from "../lib/ipc";
+
+const BYOK_PRESETS: { label: string; baseUrl: string }[] = [
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { label: "OpenAI", baseUrl: "https://api.openai.com/api/v1" },
+  { label: "Google Gemini (OpenAI compat)", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { label: "Anthropic (OpenAI compat)", baseUrl: "https://api.anthropic.com/v1" },
+  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
+  { label: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
+  { label: "Together AI", baseUrl: "https://api.together.xyz/v1" },
+  { label: "Custom OpenAI-Compatible", baseUrl: "" },
+];
+
+interface SavedProvider {
+  id?: string;
+  name: string;
+  base_url: string;
+  models?: string[];
+}
+
+export const ByokView: React.FC = () => {
+  const [providers, setProviders] = useState<SavedProvider[]>([]);
+  const [name, setName] = useState("OpenRouter");
+  const [baseUrl, setBaseUrl] = useState("https://openrouter.ai/api/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [probedModels, setProbedModels] = useState<string[]>([]);
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadProviders = async () => {
+    try {
+      const res = await ipc.cloudFunctionCall<{ providers?: SavedProvider[] }>("providers", "GET");
+      if (Array.isArray(res?.providers)) setProviders(res.providers);
+    } catch {
+      // ignore if offline
+    }
+  };
+
+  useEffect(() => {
+    loadProviders();
+  }, []);
+
+  const probeModels = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const ids = await ipc.cloudByokProbeModels(baseUrl, apiKey);
+      setProbedModels(ids);
+      setSelectedModels(ids.slice(0, 5));
+      setNotice(`Found ${ids.length} models from ${baseUrl}/models`);
+    } catch (e) {
+      setNotice(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveProvider = async () => {
+    if (!name.trim() || !baseUrl.trim() || !apiKey.trim()) {
+      setNotice("Name, Base URL, and API Key are required.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await ipc.cloudFunctionCall("providers", "POST", {
+        name: name.trim(),
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim(),
+        models: selectedModels,
+      });
+      setApiKey("");
+      setNotice(`Saved BYOK provider "${name.trim()}".`);
+      await loadProviders();
+    } catch (e) {
+      setNotice(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteProvider = async (id?: string) => {
+    if (!id) return;
+    try {
+      await ipc.cloudFunctionCall(`providers?id=${encodeURIComponent(id)}`, "DELETE");
+      await loadProviders();
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
+
+  return (
+    <div className="h-full overflow-y-auto p-5 space-y-5">
+      <div>
+        <h2 className="text-lg font-bold flex items-center gap-2">
+          <KeyRound className="h-5 w-5 text-[var(--primary)]" /> Bring Your Own Key (BYOK)
+        </h2>
+        <p className="text-xs text-[var(--text-muted)]">
+          Connect any of the 8 OpenAI-compatible presets with live `/models` discovery. BYOK turns
+          use 0.0x Openmi quota.
+        </p>
+      </div>
+
+      {notice && (
+        <div className="rounded-xl border border-[var(--primary)]/40 bg-[var(--primary)]/10 px-4 py-2 text-xs">
+          {notice}
+        </div>
+      )}
+
+      {/* 8 Presets */}
+      <div className="flex flex-wrap gap-2">
+        {BYOK_PRESETS.map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            onClick={() => {
+              setName(preset.label);
+              setBaseUrl(preset.baseUrl);
+            }}
+            className={`rounded-lg border px-3 py-1.5 text-xs transition cursor-pointer ${
+              name === preset.label
+                ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)]"
+                : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--primary)]"
+            }`}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Add / Probe Form */}
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Provider Name"
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 outline-none"
+          />
+          <input
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="https://api.openai.com/api/v1"
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono outline-none"
+          />
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="API Key (sk-...)"
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={probeModels}
+            className="flex items-center gap-1.5 rounded-lg border border-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary)] cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Probe /models
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={saveProvider}
+            className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" /> Save Provider
+          </button>
+        </div>
+
+        {probedModels.length > 0 && (
+          <div className="max-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2 flex flex-wrap gap-1.5">
+            {probedModels.slice(0, 60).map((m) => {
+              const active = selectedModels.includes(m);
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() =>
+                    setSelectedModels((prev) =>
+                      active ? prev.filter((x) => x !== m) : [...prev, m],
+                    )
+                  }
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] border cursor-pointer ${
+                    active
+                      ? "border-[var(--primary)] bg-[var(--primary)]/20 text-[var(--primary)]"
+                      : "border-[var(--border)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  {m}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Saved Providers */}
+      <div className="space-y-2 text-xs">
+        <h3 className="font-semibold">Configured Providers ({providers.length})</h3>
+        {providers.map((p, idx) => (
+          <div
+            key={p.id || idx}
+            className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+          >
+            <div>
+              <div className="font-semibold">{p.name}</div>
+              <div className="font-mono text-[11px] text-[var(--text-muted)]">{p.base_url}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => deleteProvider(p.id)}
+              className="rounded p-1.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

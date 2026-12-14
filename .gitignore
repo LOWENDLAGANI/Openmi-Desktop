@@ -1,23 +1,15 @@
-# Rust / Cargo
-/target/
-**/*.rs.bk
-
-# Node / Frontend
+# Dependencies & build outputs
 node_modules/
 dist/
-ui/dist/
-ui/node_modules/
+src-tauri/target/
+*.tsbuildinfo
 
-# Tauri
-crates/openmi-desktop/gen/
-
-# OS & Editor
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-
-# Env & secrets
+# Local env & secrets
 .env
 .env.local
 .env.*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

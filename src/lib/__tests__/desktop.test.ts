@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import {
+  BUILTIN_PALETTES,
+  generateOklchTokens,
+  OPENMI_FONTS,
+  THEME_MODES,
+} from "../theme";
+import { convertFromIdr, formatPriceFromIdr, formatTokenBalanceM } from "../currency";
+import { isShellLanguage, parseStreamingMarkdown } from "../markdown";
+import { useAppStore } from "../../store/appStore";
+
+describe("OKLCH theme engine", () => {
+  it("provides all 5 theme modes, 14 palettes, and 11 fonts", () => {
+    expect(THEME_MODES).toHaveLength(5);
+    expect(BUILTIN_PALETTES).toHaveLength(14);
+    expect(OPENMI_FONTS).toHaveLength(11);
+  });
+
+  it("generates distinct light, dark, dusk, and oled tokens", () => {
+    const light = generateOklchTokens(268, 0.17, "light");
+    const dark = generateOklchTokens(268, 0.17, "dark");
+    const dusk = generateOklchTokens(268, 0.17, "dusk");
+    const oled = generateOklchTokens(268, 0.17, "oled");
+    expect(light.bg).toContain("oklch(98.2%");
+    expect(dark.bg).toContain("oklch(15.0%");
+    expect(dusk.bg).toContain("oklch(21.5%");
+    expect(oled.bg).toBe("#000000");
+  });
+});
+
+describe("Currency and token balance formatting", () => {
+  it("formats token balance in millions with 3-decimal precision", () => {
+    expect(formatTokenBalanceM(1_250_000)).toBe("1.250M");
+    expect(formatTokenBalanceM(0)).toBe("0.000M");
+    expect(formatTokenBalanceM(42_500)).toBe("0.043M");
+  });
+
+  it("converts and formats prices from IDR", () => {
+    const usd = convertFromIdr(100_000, "USD", { USD: 0.000062 });
+    expect(usd).toBeCloseTo(6.2, 4);
+    expect(formatPriceFromIdr(15_000, "IDR")).toContain("15");
+    expect(formatPriceFromIdr(100_000, "MYR", { MYR: 0.000275 })).toContain("27.50");
+  });
+});
+
+describe("Streaming GFM Markdown parser", () => {
+  it("splits prose and fenced code blocks including unclosed live fences", () => {
+    const md = "# Title\n\nRun this:\n\n```bash\necho hi\n```\n\n```ts\nconst x = 1;";
+    const segs = parseStreamingMarkdown(md);
+    expect(segs).toHaveLength(3);
+    expect(segs[0].type).toBe("html");
+    expect(segs[1]).toEqual({ type: "code", language: "bash", code: "echo hi", closed: true });
+    expect(segs[2]).toEqual({ type: "code", language: "ts", code: "const x = 1;", closed: false });
+    expect(isShellLanguage("powershell")).toBe(true);
+    expect(isShellLanguage("rust")).toBe(false);
+  });
+});
+
+describe("Zustand appStore", () => {
+  it("unlocks hidden admin panel after 10 logo clicks and updates balance", () => {
+    const store = useAppStore.getState();
+    for (let i = 0; i < 9; i++) {
+      expect(useAppStore.getState().registerLogoClick()).toBe(false);
+    }
+    expect(useAppStore.getState().registerLogoClick()).toBe(true);
+    expect(useAppStore.getState().adminUnlocked).toBe(true);
+    expect(useAppStore.getState().activeTab).toBe("admin");
+
+    store.updateBalanceFromDoneFrame(2_345_000);
+    expect(useAppStore.getState().credits?.quota_wallet).toBe(2_345_000);
+  });
+});

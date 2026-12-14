@@ -1,56 +1,35 @@
 # Openmi Desktop
 
-Local-first Windows 10/11 x64 agentic coding desktop workbench built with **Tauri 2 (WebView2)**, **Rust**, **React 19 + Tailwind v4 + `xterm.js`**, and a minimal **Supabase** backend for auth, Credit ledger, hourly pass grants, dynamic `ai_models`, and a managed streaming AI proxy.
+Native Windows coding studio for **Openmi**, built with **Tauri v2**, **React**, **Vite**, **TypeScript**, and **Tailwind CSS v4**, linking directly to the shared Rust crates from [`LOWENDLAGANI/Openmi-cli`](https://github.com/LOWENDLAGANI/Openmi-cli) (`openmi-core`, `openmi-client`, `openmi-checkpoints`, `openmi-platform`).
 
-> **Strict Local Boundary:** All project files, edits, diffs, ConPTY terminal sessions, and Undo checkpoints stay 100% on your PC (`%LOCALAPPDATA%\Openmi\`). Provider API keys (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`) live exclusively in Supabase Edge Function secrets—never in the Windows `.exe` (Zero BYOK).
+## Features (v1.0.0)
 
-## Workspace Structure
+- **Shared Rust Core**: 15-tool coding agent, sub-agents, Win32 Job Objects (`KILL_ON_JOB_CLOSE`), `CREATE_NO_WINDOW`, Windows high-risk command guards, and checkpoint diff/undo.
+- **Auth**: Device-code login (`/verify`), email/password login & signup, loopback PKCE S256 for Google & GitHub, automatic token refresh, CLI credential import, Windows Credential Manager (`keyring`), and Bind Account.
+- **Coding Studio**: Streaming GFM Markdown with Copy & "Run in Terminal", collapsible Thinking cards, live ToolRunCards & sub-agent logs, `todo_write` strip, `@file` autocomplete, image attachments with vision checks, model picker (`PRO`/`ULTRA`/`BYOK`/`VISION`), and `Ctrl+K` command palette.
+- **Multi-Tab ConPTY Terminal**: Powered by `portable-pty` + `xterm.js` with auto-detection for PowerShell 7, Windows PowerShell, CMD, Git Bash, and WSL, plus font zoom and a split dock.
+- **Workspace Explorer & Editor**: Project switcher with trust banner, CodeMirror 6 editor, Reveal in Explorer, safe ZIP backup/restore (with zip-slip and symlink rejection), MCP server manager, and skills/instructions editor.
+- **Full Openmi-Android Parity**: Live 3-decimal `M` token balance, Plans & Receipts with 190+ currencies, BYOK (8 presets + `/models` probe), 5 theme modes × 14 palettes + OKLCH Palette Maker + 11 fonts, 60 s notifications inbox, and the 10-click hidden Admin Panel.
 
-```text
-├── crates/
-│   ├── openmi-platform/     # Windows Path Guard (GetFinalPathNameByHandleW), atomic file I/O
-│   │                        # (ReplaceFileW/MoveFileExW + BOM/CRLF preservation), Job Objects
-│   │                        # (KILL_ON_JOB_CLOSE), and ConPTY (portable-pty) + Takeover State Machine
-│   ├── openmi-core/         # Agent loop, 13 built-in tools, managed proxy SSE client, loop caps
-│   ├── openmi-checkpoints/  # Pre-run Git hidden refs (refs/openmi/checkpoints/<run-id>) &
-│   │                        # non-Git local object store, similar unified diffs, Per-File/Run Undo
-│   ├── openmi-cli/          # Headless CLI harness (`smoke-test` & live proxy `run`)
-│   └── openmi-desktop/      # Tauri 2 IPC backend, per-user NSIS config, passive updater config
-├── ui/                      # React 19 + TypeScript + Vite + Tailwind v4 + xterm.js dark workbench
-├── supabase/
-│   ├── migrations/          # profiles, credit_transactions, ai_models, server-side hourly pass RPCs
-│   └── functions/ai-proxy/  # DeepSeek + OpenRouter SSE proxy (3-Credit deduction + auto-refund)
-└── .github/workflows/       # Windows x64 verification, per-user NSIS bundle & signed latest.json
+## Unsigned v1 Build & SmartScreen
+
+Openmi Desktop v1.0.0 is distributed as an unsigned per-user NSIS `.exe` installer and a portable `.zip`, accompanied by an automated `SHA256SUMS.txt` and an Ed25519-signed updater manifest (`latest.json`).
+
+If Windows SmartScreen appears on first launch, click **More info** → **Run anyway**, and verify the download checksum against `SHA256SUMS.txt`:
+
+```powershell
+Get-FileHash .\Openmi-Desktop_1.0.0_x64-setup.exe -Algorithm SHA256
 ```
 
-## Local Development & Verification
+## Development
 
 ```bash
-# 1. Run all Rust workspace unit & integration tests
-cargo test --workspace
-
-# 2. Run the headless CLI end-to-end smoke test
-cargo run -p openmi-cli -- smoke-test
-
-# 3. Run Supabase AI proxy unit tests (JWT auth, 402 credits, DeepSeek/OpenRouter routing, refunds)
-node --test supabase/functions/ai-proxy/proxy_logic.test.ts
-
-# 4. Install & build the React 19 + Tailwind v4 + xterm.js frontend
-pnpm --dir ui install
-pnpm --dir ui build
+pnpm install
+pnpm test
+pnpm build
+pnpm tauri dev
 ```
 
-## Supabase Backend Setup
+## License
 
-See [`supabase/README.md`](supabase/README.md) for pushing migrations (`supabase db push`) and setting `DEEPSEEK_API_KEY` / `OPENROUTER_API_KEY` secrets for the `ai-proxy` Edge Function.
-
-## Per-User Windows NSIS Packaging & Mandatory Updater
-
-Openmi Desktop packages as a per-user Windows x64 NSIS installer (`"installMode": "currentUser"` → installs under `%LOCALAPPDATA%` with no admin UAC prompt) with `tauri-plugin-updater` set to `"installMode": "passive"`.
-
-1. Generate a Minisign keypair once and store the private key in GitHub Actions Secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`):
-   ```bash
-   pnpm dlx @tauri-apps/cli signer generate -w ~/.tauri/openmi.key
-   ```
-2. Paste the generated public key into `crates/openmi-desktop/tauri.conf.json` under `plugins.updater.pubkey`.
-3. Tag a release (`git tag v0.1.0 && git push origin v0.1.0`) to trigger `.github/workflows/release-windows.yml`, which builds the signed NSIS installer and publishes `latest.json`.
+MIT — see [LICENSE](./LICENSE).
