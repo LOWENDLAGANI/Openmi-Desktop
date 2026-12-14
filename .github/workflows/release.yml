@@ -121,7 +121,7 @@ jobs:
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           DOWNLOAD_URL="https://github.com/LOWENDLAGANI/Openmi-Desktop/releases/download/${TAG}/${EXE_FILE}"
 
-          node -e '
+          VERSION="$VERSION" TAG="$TAG" PUB_DATE="$PUB_DATE" SIG_CONTENT="$SIG_CONTENT" DOWNLOAD_URL="$DOWNLOAD_URL" node -e '
             const fs = require("fs");
             const payload = {
               version: process.env.VERSION,
@@ -135,7 +135,7 @@ jobs:
               }
             };
             fs.writeFileSync("latest.json", JSON.stringify(payload, null, 2) + "\n");
-          ' VERSION="$VERSION" TAG="$TAG" PUB_DATE="$PUB_DATE" SIG_CONTENT="$SIG_CONTENT" DOWNLOAD_URL="$DOWNLOAD_URL"
+          '
 
       - name: Publish GitHub Release
         env:
