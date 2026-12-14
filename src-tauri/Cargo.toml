@@ -51,7 +51,7 @@ walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-keyring = { version = "4.2", default-features = false, features = ["windows-native-keyring-store"] }
+keyring = { version = "4.2", features = ["v1"] }
 
 [dev-dependencies]
 tempfile = "3"
