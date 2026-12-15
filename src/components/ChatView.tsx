@@ -416,13 +416,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
       setCheckpoints(cp);
       setSessions(sessList);
     } catch (e) {
+      const errStr = String(e);
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId
-            ? { ...m, content: m.content || `**Error:** ${String(e)}` }
+            ? { ...m, content: m.content || `**Error:** ${errStr}` }
             : m,
         ),
       );
+      if (/session has expired|not signed in/i.test(errStr)) {
+        ipc.authGetSession().then(useAppStore.getState().setAuth).catch(() => {});
+      }
     } finally {
       setMessages((prev) =>
         prev.map((m) => (m.id === assistantId ? { ...m, finishedAt: Date.now() } : m)),

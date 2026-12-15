@@ -78,8 +78,12 @@ impl DesktopTokenStore {
             if let Ok(raw) = serde_json::to_string(tokens) {
                 if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
                     if entry.set_password(&raw).is_ok() {
+                        let _ = self.fallback.clear();
                         return Ok(());
                     }
+                    // Windows Credential Manager rejects blobs > 2560 UTF-16 bytes (common for OAuth JWTs).
+                    // Delete any previously stored stale credential so load_tokens() reads the newer fallback file.
+                    let _ = entry.delete_credential();
                 }
             }
         }
@@ -268,19 +272,105 @@ impl AppState {
         }
 
         let now = now_unix_secs();
-        if tokens.expires_at > 0 && now + 60 >= tokens.expires_at && !tokens.refresh_token.is_empty() {
+        let effective_exp = if tokens.expires_at > 0 {
+            tokens.expires_at
+        } else {
+            jwt_exp_unix_secs(&tokens.access_token).unwrap_or(0)
+        };
+
+        if effective_exp > 0 && now.saturating_add(60) >= effective_exp {
+            if tokens.refresh_token.trim().is_empty() {
+                if now >= effective_exp {
+                    let _ = self.token_store.clear_tokens();
+                    return Err("Your session has expired. Please sign in again.".to_string());
+                }
+                return Ok(tokens);
+            }
             let base = tokens
                 .api_base_url
                 .clone()
                 .unwrap_or_else(|| self.api_base_url());
             let client = DeviceAuthClient::new(&base).map_err(|e| e.to_string())?;
-            if let Ok(refreshed) = client.refresh_tokens(&tokens).await {
-                tokens = refreshed;
-                let _ = self.token_store.save_tokens(&tokens);
+            match client.refresh_tokens(&tokens).await {
+                Ok(refreshed) => {
+                    tokens = refreshed;
+                    let _ = self.token_store.save_tokens(&tokens);
+                }
+                Err(
+                    openmi_client::auth::AuthError::Revoked
+                    | openmi_client::auth::AuthError::MissingRefreshToken,
+                ) => {
+                    let _ = self.token_store.clear_tokens();
+                    return Err("Your session has expired. Please sign in again.".to_string());
+                }
+                Err(err) => {
+                    if now >= effective_exp {
+                        return Err(format!(
+                            "Your session has expired and could not be refreshed ({err}). Please sign in again."
+                        ));
+                    }
+                }
             }
         }
 
         Ok(tokens)
+    }
+
+    /// Force a token refresh after an unexpected `401` response from the backend.
+    pub async fn force_refresh_tokens(
+        &self,
+        failed_access_token: Option<&str>,
+    ) -> Result<TokenSet, String> {
+        let tokens = self
+            .token_store
+            .load_tokens()?
+            .ok_or_else(|| "Your session has expired. Please sign in again.".to_string())?;
+
+        if tokens.access_token.trim().is_empty() {
+            return Err("Your session has expired. Please sign in again.".to_string());
+        }
+
+        // If another request already refreshed and persisted a newer access token, reuse it.
+        if let Some(failed) = failed_access_token {
+            let now = now_unix_secs();
+            let effective_exp = if tokens.expires_at > 0 {
+                tokens.expires_at
+            } else {
+                jwt_exp_unix_secs(&tokens.access_token).unwrap_or(0)
+            };
+            if tokens.access_token != failed
+                && (effective_exp == 0 || now.saturating_add(60) < effective_exp)
+            {
+                return Ok(tokens);
+            }
+        }
+
+        if tokens.refresh_token.trim().is_empty() {
+            let _ = self.token_store.clear_tokens();
+            return Err("Your session has expired. Please sign in again.".to_string());
+        }
+
+        let base = tokens
+            .api_base_url
+            .clone()
+            .unwrap_or_else(|| self.api_base_url());
+        let client = DeviceAuthClient::new(&base).map_err(|e| e.to_string())?;
+        match client.refresh_tokens(&tokens).await {
+            Ok(refreshed) => {
+                let _ = self.token_store.save_tokens(&refreshed);
+                Ok(refreshed)
+            }
+            Err(
+                openmi_client::auth::AuthError::Revoked
+                | openmi_client::auth::AuthError::MissingRefreshToken,
+            ) => {
+                let _ = self.token_store.clear_tokens();
+                Err("Your session has expired. Please sign in again.".to_string())
+            }
+            Err(err) => Err(format!(
+                "Your session has expired and could not be refreshed ({err}). Please sign in again."
+            )),
+        }
     }
 
     pub fn current_workspace(&self) -> PathBuf {
@@ -289,6 +379,15 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+}
+
+/// Best-effort extraction of the `exp` claim (unix seconds) from an unverified JWT payload.
+fn jwt_exp_unix_secs(token: &str) -> Option<u64> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let payload_b64 = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload_b64.trim_end_matches('=')).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    val.get("exp").and_then(|v| v.as_u64()).filter(|&e| e > 0)
 }
 
 #[cfg(test)]

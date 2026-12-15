@@ -1,6 +1,6 @@
 [package]
 name = "openmi-desktop"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2021"
 license = "MIT"
 description = "Openmi Desktop — Tauri v2 Windows coding studio host linking openmi-core, openmi-client, openmi-checkpoints, and openmi-platform."
@@ -20,10 +20,10 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
-openmi-checkpoints = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
-openmi-client = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
-openmi-core = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
-openmi-platform = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "4f2d8b064584446d7688796b7ffe964f38959bc3" }
+openmi-checkpoints = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "67c368f87206fdbb3607d2797c4b67adee765a55" }
+openmi-client = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "67c368f87206fdbb3607d2797c4b67adee765a55" }
+openmi-core = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "67c368f87206fdbb3607d2797c4b67adee765a55" }
+openmi-platform = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "67c368f87206fdbb3607d2797c4b67adee765a55" }
 opener = "0.9"
 portable-pty = "0.9"
 rand = "0.8"

@@ -202,9 +202,39 @@ pub async fn agent_send_message(
         }
     });
 
-    let turn_result = session
-        .run_turn_with_attachments(&input.prompt, attachments, tx, cancel.clone())
+    let history_before = session.history().len();
+    let mut turn_result = session
+        .run_turn_with_attachments(&input.prompt, attachments.clone(), tx.clone(), cancel.clone())
         .await;
+
+    if matches!(turn_result, Err(openmi_core::CoreError::Unauthorized)) {
+        if let Ok(refreshed) = state
+            .force_refresh_tokens(Some(&tokens.access_token))
+            .await
+        {
+            let refreshed_base = refreshed
+                .api_base_url
+                .clone()
+                .unwrap_or_else(|| state.api_base_url());
+            session.set_proxy_config(Some(ProxyConfig {
+                endpoint: format!(
+                    "{}/functions/v1/chat",
+                    refreshed_base.trim_end_matches('/')
+                ),
+                bearer_token: refreshed.access_token,
+            }));
+            // Avoid duplicating the user prompt if step 1 failed before any assistant reply.
+            if session.history().len() == history_before + 1 {
+                let mut h = session.history().to_vec();
+                h.pop();
+                session.set_history(h);
+            }
+            turn_result = session
+                .run_turn_with_attachments(&input.prompt, attachments, tx.clone(), cancel.clone())
+                .await;
+        }
+    }
+    drop(tx);
 
     let _ = forwarder.await;
 
@@ -233,7 +263,13 @@ pub async fn agent_send_message(
         let _ = store.save(&snapshot);
     }
 
-    turn_result.map_err(|e| e.to_string())
+    turn_result.map_err(|e| match e {
+        openmi_core::CoreError::Unauthorized => {
+            let _ = state.token_store.clear_tokens();
+            "Your session has expired. Please sign in again.".to_string()
+        }
+        other => other.to_string(),
+    })
 }
 
 #[tauri::command]

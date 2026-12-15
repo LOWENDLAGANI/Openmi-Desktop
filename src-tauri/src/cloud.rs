@@ -94,25 +94,37 @@ pub async fn cloud_function_call(
         _ => reqwest::Method::GET,
     };
 
-    let mut req = state
-        .http
-        .request(req_method, &url)
-        .header("apikey", state.anon_key())
-        .bearer_auth(&tokens.access_token);
+    let send_once = |bearer: &str| {
+        let mut req = state
+            .http
+            .request(req_method.clone(), &url)
+            .header("apikey", state.anon_key())
+            .bearer_auth(bearer);
 
-    if let Some(headers) = extra_headers {
-        for (k, v) in headers {
-            req = req.header(&k, &v);
+        if let Some(ref headers) = extra_headers {
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
         }
-    }
-    if let Some(b) = body {
-        req = req.json(&b);
-    }
+        if let Some(ref b) = body {
+            req = req.json(b);
+        }
+        req.send()
+    };
 
-    let resp = req
-        .send()
+    let mut resp = send_once(&tokens.access_token)
         .await
         .map_err(|e| format!("Cloud request failed: {e}"))?;
+    if resp.status().as_u16() == 401 {
+        if let Ok(refreshed) = state
+            .force_refresh_tokens(Some(&tokens.access_token))
+            .await
+        {
+            resp = send_once(&refreshed.access_token)
+                .await
+                .map_err(|e| format!("Cloud request failed: {e}"))?;
+        }
+    }
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     let parsed: serde_json::Value =
