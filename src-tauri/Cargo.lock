@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "openmi-desktop"
-version = "1.3.0"
+version = "1.3.3"
 dependencies = [
  "anyhow",
  "async-trait",

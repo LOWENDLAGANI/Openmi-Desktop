@@ -4,7 +4,7 @@ import { check as checkUpdater, type DownloadEvent, type Update } from "@tauri-a
 import { isTauriRuntime } from "./ipc";
 import { useAppStore } from "../store/appStore";
 
-export const FALLBACK_APP_VERSION = "1.3.2";
+export const FALLBACK_APP_VERSION = "1.3.3";
 
 export type UpdaterStatus =
   | "idle"
