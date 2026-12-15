@@ -3,20 +3,18 @@ import { listen } from "@tauri-apps/api/event";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import {
   Bell,
-  ChevronDown,
-  Command,
   CreditCard,
   Download,
   ExternalLink,
   FolderTree,
   KeyRound,
   Loader2,
-  MessageSquare,
   PanelBottom,
   PanelLeft,
   PanelRight,
   Plus,
   RefreshCw,
+  Search,
   Server,
   Settings,
   Shield,
@@ -106,28 +104,7 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const lastNotifIdRef = useRef<string | null>(null);
-  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
-  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
   const [draggingDock, setDraggingDock] = useState(false);
-
-  // Close session dropdown on outside click / Escape
-  useEffect(() => {
-    if (!sessionMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
-        setSessionMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSessionMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [sessionMenuOpen]);
 
   // Initial session + runtime config bootstrap
   useEffect(() => {
@@ -135,7 +112,7 @@ export const App: React.FC = () => {
       setAuth({
         signed_in: true,
         user_id: "preview",
-        email: "preview@openmi.space",
+        email: "minetallest@openmi.space",
         api_base_url: "https://umjlmqeghfrfpduhkits.supabase.co",
         expires_at: 0,
       });
@@ -178,6 +155,32 @@ export const App: React.FC = () => {
           ultra_only: false,
           is_byok: false,
           supports_vision: true,
+        },
+      ]);
+      setSessions([
+        {
+          id: "preview-1",
+          model: "anthropic/claude-opus-4.5",
+          cwd: "C:\\Projects\\openmi-desktop",
+          updated_at: Math.floor(Date.now() / 1000) - 180,
+          message_count: 6,
+          preview: "UI Design Feedback And Layout Polish",
+        },
+        {
+          id: "preview-2",
+          model: "openai/gpt-4o-mini",
+          cwd: "C:\\Projects\\openmi-desktop",
+          updated_at: Math.floor(Date.now() / 1000) - 3600,
+          message_count: 12,
+          preview: "Tauri Release Setup And Auto-Updater",
+        },
+        {
+          id: "preview-3",
+          model: "anthropic/claude-opus-4.5",
+          cwd: "C:\\Projects\\openmi-desktop",
+          updated_at: Math.floor(Date.now() / 1000) - 7200,
+          message_count: 4,
+          preview: "Fix Terminal Split Pane Resize Glitch",
         },
       ]);
       return;
@@ -310,9 +313,8 @@ export const App: React.FC = () => {
     setMessages([]);
     setTodos([]);
     setCheckpoints({ count: 0, latest_files: [], diff: "" });
-    setActiveSession(null, "New session");
+    setActiveSession(null, "New conversation");
     setActiveTab("chat");
-    setSessionMenuOpen(false);
   };
 
   const handleQuickLoadSession = async (id: string, preview: string) => {
@@ -327,9 +329,8 @@ export const App: React.FC = () => {
         })),
       );
       updatePrefs({ selectedModel: saved.model });
-      setActiveSession(saved.id, preview || "Untitled session");
+      setActiveSession(saved.id, preview || "Untitled conversation");
       setActiveTab("chat");
-      setSessionMenuOpen(false);
     } catch {
       // ignore
     }
@@ -480,39 +481,40 @@ export const App: React.FC = () => {
       updater.status === "downloading" ||
       updater.status === "installing");
 
-  const primaryRailItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
-    { id: "chat", label: "Workspace Chat", icon: <MessageSquare className="h-[18px] w-[18px]" /> },
-    { id: "explorer", label: "File Explorer", icon: <FolderTree className="h-[18px] w-[18px]" /> },
-    { id: "terminal", label: "Terminal", icon: <Terminal className="h-[18px] w-[18px]" /> },
-  ];
-
-  const utilityRailItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "mcp", label: "MCP & Skills", icon: <Server className="h-[17px] w-[17px]" /> },
-    { id: "byok", label: "BYOK Keys", icon: <KeyRound className="h-[17px] w-[17px]" /> },
-    { id: "plans", label: "Plans & Receipts", icon: <CreditCard className="h-[17px] w-[17px]" /> },
+  const sidebarNavItems: {
+    id: NavTab;
+    label: string;
+    icon: React.ReactNode;
+    meta?: string;
+    dot?: boolean;
+  }[] = [
+    { id: "explorer", label: "Explorer", icon: <FolderTree className="h-[15px] w-[15px]" /> },
+    { id: "terminal", label: "Terminal", icon: <Terminal className="h-[15px] w-[15px]" /> },
+    {
+      id: "mcp",
+      label: "Plugins & MCP",
+      icon: <Server className="h-[15px] w-[15px]" />,
+      meta: mcpServerCount > 0 ? String(mcpServerCount) : undefined,
+    },
+    { id: "byok", label: "BYOK Keys", icon: <KeyRound className="h-[15px] w-[15px]" /> },
+    { id: "plans", label: "Plans & Credits", icon: <CreditCard className="h-[15px] w-[15px]" /> },
     {
       id: "notifications",
       label: "Inbox",
-      icon: <Bell className="h-[17px] w-[17px]" />,
-      badge: unreadCount > 0 ? unreadCount : undefined,
-    },
-    {
-      id: "settings",
-      label: hasAvailableUpdate ? `Settings (v${updater.availableVersion} ready)` : "Settings",
-      icon: <Settings className="h-[17px] w-[17px]" />,
-      badge: hasAvailableUpdate ? 1 : undefined,
+      icon: <Bell className="h-[15px] w-[15px]" />,
+      dot: unreadCount > 0,
     },
     ...(adminUnlocked
-      ? [{ id: "admin" as NavTab, label: "Admin Panel", icon: <Shield className="h-[17px] w-[17px]" /> }]
+      ? [{ id: "admin" as NavTab, label: "Admin Panel", icon: <Shield className="h-[15px] w-[15px]" /> }]
       : []),
   ];
 
   const tabTitles: Record<NavTab, string> = {
-    chat: activeSessionTitle || "New session",
+    chat: activeSessionTitle || "New conversation",
     explorer: `Explorer · ${workspace?.name || "Workspace"}`,
     terminal: "Terminal",
-    mcp: "MCP & Skills",
-    plans: "Plans & Receipts",
+    mcp: "Plugins & MCP",
+    plans: "Plans & Credits",
     byok: "BYOK Providers",
     notifications: "Inbox",
     settings: "Settings",
@@ -520,392 +522,365 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-none">
-      {/* Ultra-slim 48px Left Icon Rail */}
-      <aside className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--surface)] py-2">
-        <div className="flex flex-col items-center gap-1.5 w-full">
-          {/* Geometric Openmi logo button (10-click admin unlock preserved) */}
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--surface)] text-[var(--text)] select-none">
+      {/* Slim Top Chrome Bar */}
+      <header className="flex h-10 shrink-0 items-center justify-between bg-[var(--surface)] px-3 text-xs">
+        {/* Left: Emblem + Sidebar Toggle + Search/Command Palette */}
+        <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={() => registerLogoClick()}
-            className="mb-1 flex h-8 w-8 items-center justify-center rounded-md text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
             title={`Openmi Desktop v${updater.currentVersion}`}
           >
-            <OpenmiGlyph className="h-[18px] w-[18px]" />
+            <OpenmiGlyph className="h-[17px] w-[17px]" />
           </button>
 
-          <div className="h-px w-6 bg-[var(--border)] mb-0.5" />
+          <button
+            type="button"
+            onClick={() => setSessionsDrawerOpen(!sessionsDrawerOpen)}
+            title={sessionsDrawerOpen ? "Hide sidebar" : "Show sidebar"}
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+              sessionsDrawerOpen
+                ? "text-[var(--text)] hover:bg-[var(--surface-hover)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            }`}
+          >
+            <PanelLeft className="h-[15px] w-[15px]" />
+          </button>
 
-          {primaryRailItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                title={item.label}
-                className={`relative flex h-9 w-9 items-center justify-center rounded-md transition cursor-pointer ${
-                  active
-                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                }`}
-              >
-                {active && (
-                  <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--text)]" />
-                )}
-                {item.icon}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title="Search & Commands (Ctrl+K)"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+          >
+            <Search className="h-[15px] w-[15px]" />
+          </button>
+
+          {(activeTab !== "chat" || !sessionsDrawerOpen) && (
+            <span className="ml-2 truncate text-[12.5px] font-medium text-[var(--text-muted)] max-w-[320px]">
+              {tabTitles[activeTab]}
+            </span>
+          )}
         </div>
 
-        {/* Bottom utility icons */}
-        <div className="flex flex-col items-center gap-1 w-full">
-          <div className="h-px w-6 bg-[var(--border)] mb-1" />
-          {utilityRailItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                title={item.label}
-                className={`relative flex h-8 w-9 items-center justify-center rounded-md transition cursor-pointer ${
-                  active
-                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                }`}
-              >
-                {active && (
-                  <span className="absolute -left-1.5 top-1.5 bottom-1.5 w-0.5 rounded-r bg-[var(--text)]" />
-                )}
-                {item.icon}
-                {item.badge !== undefined && (
-                  <span className="absolute top-1 right-1.5 h-2 w-2 rounded-full bg-[var(--danger)] ring-2 ring-[var(--surface)]" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </aside>
+        {/* Right: Balance pill + Workspace pane toggles */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab("plans")}
+            title={`Openmi Cloud (${credits?.plan || "free"}) · Click for Plans & Credits`}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+            <span>{formatTokenBalanceM(totalBalanceUnits)}</span>
+          </button>
 
-      {/* Main Column: Slim OpenCode Top Bar + Active View + Resizable Terminal Dock */}
-      <div className="flex flex-1 flex-col min-w-0">
-        {/* Ultra-slim 40px OpenCode Header */}
-        <header className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 text-xs">
-          {/* Left: Sessions drawer toggle + Session/Workspace title selector */}
-          <div className="flex items-center gap-1.5 min-w-0">
-            {activeTab === "chat" && (
-              <button
-                type="button"
-                onClick={() => setSessionsDrawerOpen(!sessionsDrawerOpen)}
-                title="Toggle sessions sidebar"
-                className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
-                  sessionsDrawerOpen
-                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                }`}
-              >
-                <PanelLeft className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            {activeTab === "chat" ? (
-              <div ref={sessionMenuRef} className="relative min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setSessionMenuOpen((v) => !v)}
-                  className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer max-w-[360px]"
-                >
-                  <span className="truncate">{tabTitles.chat}</span>
-                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                </button>
-
-                {sessionMenuOpen && (
-                  <div className="absolute left-0 top-full mt-1.5 z-50 w-80 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-2xl shadow-black/50">
-                    <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
-                      <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
-                        {workspace?.name || "Workspace"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleStartNewSession}
-                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text)] bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--border-strong)] cursor-pointer"
-                      >
-                        <Plus className="h-3 w-3" /> New
-                      </button>
-                    </div>
-                    <div className="max-h-72 overflow-y-auto p-1">
-                      {sessions.length === 0 ? (
-                        <div className="px-3 py-4 text-center text-[11px] text-[var(--text-subtle)]">
-                          No saved sessions yet
-                        </div>
-                      ) : (
-                        sessions.map((s) => (
-                          <div
-                            key={s.id}
-                            onClick={() => handleQuickLoadSession(s.id, s.preview)}
-                            className={`group flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 cursor-pointer ${
-                              activeSessionId === s.id
-                                ? "bg-[var(--surface-hover)] text-[var(--text)]"
-                                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                            }`}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs">{s.preview || "Untitled"}</div>
-                              <div className="truncate font-mono text-[10px] text-[var(--text-subtle)]">
-                                {s.model} · {s.message_count} msgs
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={async (e) => {
-                                e.stopPropagation();
-                                await ipc.agentDeleteSession(s.id).catch(() => {});
-                                setSessions(sessions.filter((x) => x.id !== s.id));
-                              }}
-                              className="opacity-0 group-hover:opacity-100 rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                              title="Delete session"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                    {workspace?.root && (
-                      <div className="border-t border-[var(--border)] px-3 py-1.5 font-mono text-[10px] text-[var(--text-subtle)] truncate">
-                        {workspace.root}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 min-w-0 px-1">
-                <span className="text-xs font-medium text-[var(--text)] truncate">
-                  {tabTitles[activeTab]}
-                </span>
-                {workspace?.root && (
-                  <span className="hidden md:inline font-mono text-[11px] text-[var(--text-subtle)] truncate max-w-[300px]">
-                    {workspace.root}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Right: OpenCode-style status indicators & panel toggle buttons */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Cloud / Balance status pill */}
+          {activeTab === "chat" && (
             <button
               type="button"
-              onClick={() => setActiveTab("plans")}
-              title={`Openmi Cloud (${credits?.plan || "free"}) · Click for Plans & Credits`}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-mono text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-              <span>{formatTokenBalanceM(totalBalanceUnits)}</span>
-            </button>
-
-            {/* MCP status pill */}
-            <button
-              type="button"
-              onClick={() => setActiveTab("mcp")}
-              title="MCP servers configured"
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-mono text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  mcpServerCount > 0 ? "bg-[var(--success)]" : "bg-[var(--text-subtle)]"
-                }`}
-              />
-              <span>{mcpServerCount} MCP</span>
-            </button>
-
-            <div className="h-3.5 w-px bg-[var(--border)]" />
-
-            {/* Toggle Review Split Pane (in Chat view) */}
-            {activeTab === "chat" && (
-              <button
-                type="button"
-                onClick={() => setCheckpointDrawerOpen(!checkpointDrawerOpen)}
-                title="Toggle Review & Session Changes pane"
-                className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
-                  checkpointDrawerOpen
-                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                }`}
-              >
-                <PanelRight className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            {/* Toggle Bottom Terminal Dock */}
-            <button
-              type="button"
-              onClick={() => setTerminalDockOpen(!terminalDockOpen)}
-              title="Toggle Split Terminal Dock"
+              onClick={() => setCheckpointDrawerOpen(!checkpointDrawerOpen)}
+              title="Toggle Review & Session Changes pane"
               className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
-                terminalDockOpen
+                checkpointDrawerOpen
                   ? "bg-[var(--surface-elevated)] text-[var(--text)]"
                   : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
               }`}
             >
-              <PanelBottom className="h-3.5 w-3.5" />
+              <PanelRight className="h-[15px] w-[15px]" />
             </button>
+          )}
 
-            {/* Command Palette trigger */}
+          <button
+            type="button"
+            onClick={() => setTerminalDockOpen(!terminalDockOpen)}
+            title="Toggle Split Terminal Dock"
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+              terminalDockOpen
+                ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            }`}
+          >
+            <PanelBottom className="h-[15px] w-[15px]" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Horizontal Split: Left Sidebar + Framed Deep-Black Canvas */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* Left Navigation & Conversations Sidebar */}
+        {sessionsDrawerOpen && (
+          <aside className="flex w-[244px] shrink-0 flex-col bg-[var(--surface)] px-2.5 pb-2.5 pt-0.5">
+            {/* Primary + New Conversation Button */}
             <button
               type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              title="Command Palette (Ctrl+K)"
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 text-[11px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition cursor-pointer"
+              onClick={handleStartNewSession}
+              className="flex w-full items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[13px] font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
             >
-              <Command className="h-3 w-3" />
-              <span className="font-mono text-[10px]">Ctrl+K</span>
+              <Plus className="h-4 w-4 text-[var(--text-muted)]" />
+              <span>New Conversation</span>
             </button>
-          </div>
-        </header>
 
-        {/* Non-intrusive Auto-Update Banner */}
-        {((updater.status === "available" &&
-          updater.availableVersion &&
-          updater.dismissedVersion !== updater.availableVersion) ||
-          updater.status === "downloading" ||
-          updater.status === "installing" ||
-          (updater.status === "error" &&
-            updater.availableVersion !== null &&
-            activeTab !== "settings")) && (
-          <div className="shrink-0 border-b border-[var(--accent)]/30 bg-[var(--accent)]/10 px-3 py-1.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                {updater.status === "downloading" || updater.status === "installing" ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                ) : (
-                  <Download className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                )}
-                <span className="text-[var(--text)] truncate">
-                  {updater.status === "available" && (
-                    <>
-                      Openmi Desktop{" "}
-                      <span className="font-mono font-medium">v{updater.availableVersion}</span> is
-                      available
-                    </>
-                  )}
-                  {updater.status === "downloading" && (
-                    <>
-                      Downloading{" "}
-                      <span className="font-mono font-medium">v{updater.availableVersion}</span>
-                      {" · "}
-                      <span className="font-mono text-[var(--text-muted)]">
-                        {updater.percent !== null ? `${updater.percent}%` : ""}
-                        {updater.totalBytes
-                          ? `${updater.percent !== null ? " (" : ""}${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}${updater.percent !== null ? ")" : ""}`
-                          : ` ${formatBytes(updater.downloadedBytes)}`}
+            {/* Primary Navigation Links */}
+            <nav className="mt-2 space-y-0.5">
+              {sidebarNavItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition cursor-pointer ${
+                      active
+                        ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span className={active ? "text-[var(--text)]" : "text-[var(--text-muted)]"}>
+                        {item.icon}
                       </span>
-                    </>
-                  )}
-                  {updater.status === "installing" && (
-                    <>
-                      Installing{" "}
-                      <span className="font-mono font-medium">v{updater.availableVersion}</span> &
-                      restarting...
-                    </>
-                  )}
-                  {updater.status === "error" && (
-                    <span className="text-[var(--danger)]">
-                      Update failed: {updater.error || "Unknown error"}
+                      <span className="truncate">{item.label}</span>
                     </span>
-                  )}
-                </span>
-              </div>
+                    {item.meta && (
+                      <span className="rounded-md bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                        {item.meta}
+                      </span>
+                    )}
+                    {item.dot && (
+                      <span className="h-2 w-2 rounded-full bg-[var(--accent)] shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {updater.status === "downloading" && (
-                  <div className="w-28 h-1.5 overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+            {/* Conversations Section */}
+            <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
+              <span className="text-[11.5px] font-medium text-[var(--text-subtle)]">
+                Recent
+              </span>
+              {sessions.length > 0 && (
+                <span className="text-[11px] text-[var(--text-subtle)]">{sessions.length}</span>
+              )}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
+              {sessions.length === 0 ? (
+                <p className="px-2.5 py-3 text-[12px] text-[var(--text-subtle)]">
+                  No conversations yet
+                </p>
+              ) : (
+                sessions.map((s) => {
+                  const isActive = activeTab === "chat" && activeSessionId === s.id;
+                  return (
                     <div
-                      className={`h-full rounded-full bg-[var(--accent)] transition-all duration-150 ${
-                        updater.percent === null ? "w-1/2 animate-pulse" : ""
+                      key={s.id}
+                      onClick={() => handleQuickLoadSession(s.id, s.preview)}
+                      className={`group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] cursor-pointer transition ${
+                        isActive
+                          ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                          : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                       }`}
-                      style={updater.percent !== null ? { width: `${updater.percent}%` } : undefined}
-                    />
+                    >
+                      <span className="truncate flex-1">{s.preview || "Untitled"}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isActive && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await ipc.agentDeleteSession(s.id).catch(() => {});
+                            setSessions(sessions.filter((x) => x.id !== s.id));
+                          }}
+                          className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-subtle)] hover:text-[var(--danger)] transition cursor-pointer"
+                          title="Delete conversation"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Pinned Bottom Settings Footer */}
+            <div className="mt-2 pt-2 border-t border-[var(--border)]/60">
+              <button
+                type="button"
+                onClick={() => setActiveTab("settings")}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition cursor-pointer ${
+                  activeTab === "settings"
+                    ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Settings className="h-[15px] w-[15px]" />
+                  <span>Settings</span>
+                </span>
+                {hasAvailableUpdate && (
+                  <span
+                    title={`v${updater.availableVersion} ready`}
+                    className="h-2 w-2 rounded-full bg-[var(--accent)]"
+                  />
+                )}
+              </button>
+            </div>
+          </aside>
+        )}
+
+        {/* Inset Rounded Main Viewport Frame */}
+        <div
+          className={`flex flex-1 flex-col min-w-0 min-h-0 pb-2 pr-2 ${
+            sessionsDrawerOpen ? "" : "pl-2"
+          }`}
+        >
+          <div className="flex flex-1 flex-col min-h-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+            {/* Non-intrusive Auto-Update Banner */}
+            {((updater.status === "available" &&
+              updater.availableVersion &&
+              updater.dismissedVersion !== updater.availableVersion) ||
+              updater.status === "downloading" ||
+              updater.status === "installing" ||
+              (updater.status === "error" &&
+                updater.availableVersion !== null &&
+                activeTab !== "settings")) && (
+              <div className="shrink-0 border-b border-[var(--accent)]/30 bg-[var(--accent)]/10 px-3.5 py-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {updater.status === "downloading" || updater.status === "installing" ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    )}
+                    <span className="text-[var(--text)] truncate">
+                      {updater.status === "available" && (
+                        <>
+                          Openmi Desktop{" "}
+                          <span className="font-mono font-medium">v{updater.availableVersion}</span>{" "}
+                          is available
+                        </>
+                      )}
+                      {updater.status === "downloading" && (
+                        <>
+                          Downloading{" "}
+                          <span className="font-mono font-medium">v{updater.availableVersion}</span>
+                          {" · "}
+                          <span className="font-mono text-[var(--text-muted)]">
+                            {updater.percent !== null ? `${updater.percent}%` : ""}
+                            {updater.totalBytes
+                              ? `${updater.percent !== null ? " (" : ""}${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}${updater.percent !== null ? ")" : ""}`
+                              : ` ${formatBytes(updater.downloadedBytes)}`}
+                          </span>
+                        </>
+                      )}
+                      {updater.status === "installing" && (
+                        <>
+                          Installing{" "}
+                          <span className="font-mono font-medium">v{updater.availableVersion}</span>{" "}
+                          & restarting...
+                        </>
+                      )}
+                      {updater.status === "error" && (
+                        <span className="text-[var(--danger)]">
+                          Update failed: {updater.error || "Unknown error"}
+                        </span>
+                      )}
+                    </span>
                   </div>
-                )}
 
-                {updater.status === "available" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => downloadAndInstallUpdate()}
-                      className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
-                    >
-                      Update & Restart
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dismissUpdateBanner()}
-                      title="Dismiss until next version"
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {updater.status === "downloading" && (
+                      <div className="w-28 h-1.5 overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                        <div
+                          className={`h-full rounded-full bg-[var(--accent)] transition-all duration-150 ${
+                            updater.percent === null ? "w-1/2 animate-pulse" : ""
+                          }`}
+                          style={updater.percent !== null ? { width: `${updater.percent}%` } : undefined}
+                        />
+                      </div>
+                    )}
 
-                {updater.status === "error" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => downloadAndInstallUpdate()}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
-                    >
-                      <RefreshCw className="h-3 w-3" /> Retry
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dismissUpdateBanner()}
-                      title="Dismiss"
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
+                    {updater.status === "available" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => downloadAndInstallUpdate()}
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
+                        >
+                          Update & Restart
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dismissUpdateBanner()}
+                          title="Dismiss until next version"
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+
+                    {updater.status === "error" && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => downloadAndInstallUpdate()}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+                        >
+                          <RefreshCw className="h-3 w-3" /> Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dismissUpdateBanner()}
+                          title="Dismiss"
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* Active View */}
+            <main className="flex-1 min-h-0 overflow-hidden select-text">
+              {activeTab === "chat" && <ChatView onRunInTerminal={handleRunInTerminal} />}
+              {activeTab === "explorer" && <ExplorerView />}
+              {activeTab === "terminal" && <TerminalView />}
+              {activeTab === "mcp" && <McpSkillsView />}
+              {activeTab === "plans" && <PlansReceiptsView />}
+              {activeTab === "byok" && <ByokView />}
+              {activeTab === "notifications" && <NotificationsView />}
+              {activeTab === "settings" && <SettingsView />}
+              {activeTab === "admin" && adminUnlocked && <AdminView />}
+            </main>
+
+            {/* Resizable Split Terminal Dock */}
+            {terminalDockOpen && activeTab !== "terminal" && (
+              <>
+                <div
+                  className="split-handle-y"
+                  data-dragging={draggingDock ? "true" : "false"}
+                  onMouseDown={startDockResize}
+                />
+                <div
+                  className="shrink-0 overflow-hidden"
+                  style={{ height: `${terminalDockHeight}px` }}
+                >
+                  <TerminalView compact onCloseDock={() => setTerminalDockOpen(false)} />
+                </div>
+              </>
+            )}
           </div>
-        )}
-
-        {/* Active View */}
-        <main className="flex-1 min-h-0 overflow-hidden select-text">
-          {activeTab === "chat" && <ChatView onRunInTerminal={handleRunInTerminal} />}
-          {activeTab === "explorer" && <ExplorerView />}
-          {activeTab === "terminal" && <TerminalView />}
-          {activeTab === "mcp" && <McpSkillsView />}
-          {activeTab === "plans" && <PlansReceiptsView />}
-          {activeTab === "byok" && <ByokView />}
-          {activeTab === "notifications" && <NotificationsView />}
-          {activeTab === "settings" && <SettingsView />}
-          {activeTab === "admin" && adminUnlocked && <AdminView />}
-        </main>
-
-        {/* Resizable Split Terminal Dock */}
-        {terminalDockOpen && activeTab !== "terminal" && (
-          <>
-            <div
-              className="split-handle-y"
-              data-dragging={draggingDock ? "true" : "false"}
-              onMouseDown={startDockResize}
-            />
-            <div
-              className="shrink-0 overflow-hidden"
-              style={{ height: `${terminalDockHeight}px` }}
-            >
-              <TerminalView compact onCloseDock={() => setTerminalDockOpen(false)} />
-            </div>
-          </>
-        )}
+        </div>
       </div>
 
       <CommandPalette />

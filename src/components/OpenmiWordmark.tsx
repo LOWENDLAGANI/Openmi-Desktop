@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 
 interface OpenmiWordmarkProps {
   size?: "sm" | "md" | "lg";
@@ -6,92 +6,68 @@ interface OpenmiWordmarkProps {
 }
 
 /**
- * Geometric dual-tone blocky wordmark spelling "openmi", inspired by the
- * crisp pixel-grid typography of OpenCode ("open" in muted gray, "mi" in
- * crisp foreground with subtle inner counter shading).
+ * Sleek sculpted Openmi emblem (clean geometric open-arch mark with soft
+ * vertical gradient depth — zero blocky pixels).
  */
-export const OpenmiWordmark: React.FC<OpenmiWordmarkProps> = ({
-  size = "md",
-  className = "",
-}) => {
-  const height = size === "lg" ? 44 : size === "sm" ? 20 : 32;
-  // Coordinate system: 1 unit = 4px block. Total width = 36 units (144px), height = 6 units (24px)
-  // Letters (each height 5, baseline y=0..5, descender 'p' goes to y=6):
-  // o: x=0..4, p: x=5..9, e: x=10..14, n: x=15..19  ("open" -> muted)
-  // m: x=21..28, i: x=30..33 ("mi" -> bright foreground)
+export const OpenmiMark: React.FC<{ className?: string }> = ({ className = "h-12 w-12" }) => {
+  const gradId = useId();
   return (
     <svg
-      viewBox="0 0 136 24"
-      height={height}
-      aria-label="openmi"
-      role="img"
+      viewBox="0 0 64 64"
       className={`select-none ${className}`}
       fill="none"
+      aria-label="Openmi"
+      role="img"
     >
-      {/* === "open" (muted tone with subtle darker inner fill) === */}
-      <g>
-        {/* o (x=0..16, y=0..20) */}
-        <rect x="4" y="4" width="8" height="12" fill="var(--text-subtle)" opacity="0.45" />
-        <path
-          d="M0 0h16v20H0V0zm4 4v12h8V4H4z"
-          fill="var(--text-muted)"
-          fillRule="evenodd"
-        />
-
-        {/* p (x=20..36, y=0..24) */}
-        <rect x="24" y="4" width="8" height="12" fill="var(--text-subtle)" opacity="0.45" />
-        <path
-          d="M20 0h16v20H24v4h-4V0zm4 4v12h8V4h-8z"
-          fill="var(--text-muted)"
-          fillRule="evenodd"
-        />
-
-        {/* e (x=40..56, y=0..20) */}
-        <rect x="44" y="4" width="8" height="4" fill="var(--text-subtle)" opacity="0.45" />
-        <rect x="44" y="12" width="12" height="4" fill="var(--text-subtle)" opacity="0.3" />
-        <path
-          d="M40 0h16v12H44v4h12v4H40V0zm4 4v4h8V4h-8z"
-          fill="var(--text-muted)"
-          fillRule="evenodd"
-        />
-
-        {/* n (x=60..76, y=0..20) */}
-        <rect x="64" y="4" width="8" height="16" fill="var(--text-subtle)" opacity="0.35" />
-        <path
-          d="M60 0h16v20h-4V4h-8v16h-4V0z"
-          fill="var(--text-muted)"
-        />
-      </g>
-
-      {/* === "mi" (bright foreground with subtle shadow cavity) === */}
-      <g>
-        {/* m (x=82..114, y=0..20) - crisp double-arch block m */}
-        <rect x="86" y="4" width="8" height="16" fill="var(--text-muted)" opacity="0.3" />
-        <rect x="98" y="4" width="8" height="16" fill="var(--text-muted)" opacity="0.3" />
-        <path
-          d="M82 0h28v20h-4V4h-8v16h-4V4h-8v16h-4V0z"
-          fill="var(--text)"
-        />
-
-        {/* i (x=116..132, y=0..20) - bold geometric i with top block */}
-        <rect x="118" y="0" width="8" height="4" fill="var(--text)" />
-        <rect x="118" y="7" width="8" height="13" fill="var(--text)" />
-        <rect x="126" y="7" width="4" height="13" fill="var(--text-muted)" opacity="0.28" />
-      </g>
+      <defs>
+        <linearGradient id={gradId} x1="32" y1="6" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.92" />
+          <stop offset="65%" stopColor="currentColor" stopOpacity="0.45" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.14" />
+        </linearGradient>
+      </defs>
+      {/* Smooth sculpted open-ring arch */}
+      <path
+        d="M32 9C19.85 9 10 18.85 10 31c0 8.55 4.88 15.96 12.01 19.59a3.5 3.5 0 0 0 4.71-1.56l1.34-2.69a3.5 3.5 0 0 0-1.54-4.68C22.07 39.4 19 35.51 19 31c0-7.18 5.82-13 13-13s13 5.82 13 13c0 4.51-3.07 8.4-7.52 10.66a3.5 3.5 0 0 0-1.54 4.68l1.34 2.69a3.5 3.5 0 0 0 4.71 1.56C49.12 46.96 54 39.55 54 31 54 18.85 44.15 9 32 9Z"
+        fill={`url(#${gradId})`}
+      />
+      <circle cx="32" cy="31" r="4.5" fill="currentColor" fillOpacity="0.55" />
     </svg>
   );
 };
 
 /**
- * Compact square geometric "O" glyph for the 48px navigation rail.
+ * Clean modern sans-serif Openmi lockup for auth & splash views.
+ */
+export const OpenmiWordmark: React.FC<OpenmiWordmarkProps> = ({
+  size = "md",
+  className = "",
+}) => {
+  const iconSize = size === "lg" ? "h-10 w-10" : size === "sm" ? "h-5 w-5" : "h-7 w-7";
+  const textSize =
+    size === "lg"
+      ? "text-2xl font-semibold tracking-[-0.03em]"
+      : size === "sm"
+        ? "text-sm font-semibold tracking-[-0.02em]"
+        : "text-lg font-semibold tracking-[-0.025em]";
+
+  return (
+    <div className={`inline-flex items-center gap-2.5 select-none text-[var(--text)] ${className}`}>
+      <OpenmiMark className={iconSize} />
+      <span className={textSize}>Openmi</span>
+    </div>
+  );
+};
+
+/**
+ * Compact geometric Openmi glyph for headers and settings.
  */
 export const OpenmiGlyph: React.FC<{ className?: string }> = ({ className = "h-5 w-5" }) => (
   <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-    <rect x="6" y="6" width="12" height="12" fill="currentColor" opacity="0.22" />
     <path
-      d="M3 3h18v18H3V3zm4 4v10h10V7H7z"
+      d="M12 3.25A8.75 8.75 0 0 0 7.9 19.72a1.35 1.35 0 0 0 1.82-.6l.52-1.04a1.35 1.35 0 0 0-.6-1.8A5.25 5.25 0 1 1 14.36 16.28a1.35 1.35 0 0 0-.6 1.8l.52 1.04a1.35 1.35 0 0 0 1.82.6A8.75 8.75 0 0 0 12 3.25Z"
       fill="currentColor"
-      fillRule="evenodd"
     />
+    <circle cx="12" cy="12" r="1.8" fill="currentColor" fillOpacity="0.7" />
   </svg>
 );

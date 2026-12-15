@@ -116,10 +116,10 @@ export const AuthGate: React.FC = () => {
       <div className="pointer-events-none fixed inset-y-6 right-16 w-px bg-[var(--border)]/35 hidden lg:block" />
 
       <div className="relative z-10 w-full max-w-md space-y-6">
-        {/* Centered Blocky Wordmark Header */}
+        {/* Centered Modern Wordmark Header */}
         <div className="flex flex-col items-center text-center space-y-2.5">
           <OpenmiWordmark size="lg" />
-          <p className="font-mono text-xs tracking-wide text-[var(--text-muted)]">
+          <p className="text-[13px] text-[var(--text-muted)]">
             The open AI coding workspace
           </p>
         </div>

@@ -148,20 +148,20 @@ function generateObsidianTokens(mode: Exclude<ThemeMode, "system">): ThemeTokens
     };
   }
 
-  // Default: dark matte obsidian
+  // Default: deep matte dark obsidian (pure black canvas + charcoal sidebar)
   return {
-    bg: "#0d0d0d",
-    surface: "#131313",
-    surfaceElevated: "#1a1a1a",
-    surfaceHover: "#212121",
-    border: "#242424",
-    borderStrong: "#333333",
-    text: "#ededed",
-    textMuted: "#8a8a8a",
-    textSubtle: "#5c5c5c",
-    primary: "#ededed",
-    primaryFg: "#0d0d0d",
-    accent: "#60a5fa",
+    bg: "#050506",
+    surface: "#0f0f12",
+    surfaceElevated: "#17171c",
+    surfaceHover: "#202027",
+    border: "#222229",
+    borderStrong: "#32323c",
+    text: "#f4f4f6",
+    textMuted: "#9696a2",
+    textSubtle: "#62626e",
+    primary: "#f4f4f6",
+    primaryFg: "#09090b",
+    accent: "#3b82f6",
     accentAmber: "#f59e0b",
   };
 }

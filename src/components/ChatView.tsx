@@ -1,26 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowRight,
   ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
-  Circle,
   Clock,
   Copy,
   Eye,
   FileCode2,
-  ImagePlus,
+  Folder,
   ListChecks,
   Loader2,
   Play,
   Plus,
   Shield,
   ShieldAlert,
+  Sparkles,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
-import { DesktopStreamPacket, ipc, ModelInfo } from "../lib/ipc";
+import { DesktopStreamPacket, ipc, isTauriRuntime, ModelInfo } from "../lib/ipc";
 import { isShellLanguage, parseStreamingMarkdown } from "../lib/markdown";
 import {
   ChatMessage,
@@ -30,7 +31,7 @@ import {
   useAppStore,
 } from "../store/appStore";
 import { PopoverOption, SelectPopover } from "./Dropdown";
-import { OpenmiWordmark } from "./OpenmiWordmark";
+import { OpenmiMark } from "./OpenmiWordmark";
 import { ReviewPane } from "./ReviewPane";
 
 interface ChatViewProps {
@@ -50,6 +51,13 @@ const PERM_OPTIONS: PopoverOption[] = [
   { value: "trusted", label: "Trusted", description: "Allow safe workspace tools" },
   { value: "full_access", label: "Full Access", description: "Unrestricted local tools", accentColor: "var(--accent-amber)" },
 ];
+
+function getDisplayName(email?: string | null): string | null {
+  if (!email) return null;
+  const handle = email.split("@")[0]?.trim();
+  if (!handle) return null;
+  return handle.charAt(0).toUpperCase() + handle.slice(1);
+}
 
 function formatDuration(ms: number): string {
   const sec = Math.max(0, Math.round(ms / 1000));
@@ -80,6 +88,10 @@ function extractTouchedFiles(tools?: ToolRunItem[]): string[] {
 
 export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
   const {
+    auth,
+    workspace,
+    setWorkspace,
+    setActiveTab,
     messages,
     setMessages,
     models,
@@ -97,8 +109,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     activeSessionId,
     activeSessionTitle,
     setActiveSession,
-    sessionsDrawerOpen,
-    setSessionsDrawerOpen,
     pendingApproval,
     setPendingApproval,
     pendingAskUser,
@@ -421,30 +431,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     }
   };
 
-  const handleNewChat = async () => {
-    await ipc.agentNewChat().catch(() => {});
-    setMessages([]);
-    setTodos([]);
-    setCheckpoints({ count: 0, latest_files: [], diff: "" });
-    setActiveSession(null, "New session");
-  };
-
-  const handleLoadSession = async (id: string, preview: string) => {
+  const handleSelectWorkspaceFolder = async () => {
+    if (!isTauriRuntime()) {
+      setActiveTab("explorer");
+      return;
+    }
     try {
-      const saved = await ipc.agentLoadSession(id);
-      setMessages(
-        saved.messages.map((m, idx) => ({
-          id: `${saved.id}-${idx}`,
-          role: m.role === "user" ? "user" : "assistant",
-          content: m.content,
-          createdAt: saved.updated_at * 1000,
-          finishedAt: saved.updated_at * 1000,
-        })),
-      );
-      updatePrefs({ selectedModel: saved.model });
-      setActiveSession(saved.id, preview || "Untitled session");
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected === "string" && selected.trim()) {
+        const nextWs = await ipc.workspaceSetRoot(selected);
+        setWorkspace(nextWs);
+      }
     } catch {
-      // ignore
+      setActiveTab("explorer");
     }
   };
 
@@ -494,21 +493,25 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     }
   };
 
-  const renderComposerCard = (variant: "hero" | "docked") => {
+  const displayName = useMemo(() => getDisplayName(auth?.email), [auth?.email]);
+  const workspaceInitial = (workspace?.name || "O").trim().charAt(0).toUpperCase() || "O";
+
+  const renderComposerCard = (variant: "hero" | "docked" = "docked") => {
     const modeColor = planMode ? "var(--accent-amber)" : "var(--accent)";
-    const popoverDir = variant === "hero" ? "down" : "up";
+    const isHero = variant === "hero";
+    const popoverDir = isHero ? "down" : "up";
 
     return (
       <div className="relative w-full">
         {/* `@file` autocomplete dropdown */}
         {atSuggestions.length > 0 && (
-          <div className="absolute bottom-full left-0 right-0 mb-1.5 max-h-48 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 shadow-2xl shadow-black/50 z-30">
+          <div className="absolute bottom-full left-0 right-0 mb-2 max-h-48 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 shadow-2xl shadow-black/60 z-30">
             {atSuggestions.map((file) => (
               <button
                 key={file}
                 type="button"
                 onClick={() => insertAtMention(file)}
-                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
               >
                 <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-60" />
                 <span className="truncate">@{file}</span>
@@ -530,27 +533,85 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
           }}
         />
 
-        {/* Composer Card with crisp 2px mode left accent stripe */}
-        <div
-          className="relative rounded-lg border border-[var(--border)] bg-[var(--surface)] transition focus-within:border-[var(--border-strong)]"
-          style={{
-            borderLeftWidth: "2px",
-            borderLeftColor: modeColor,
-          }}
-        >
+        {/* Composer Shell */}
+        <div className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_12px_40px_rgba(0,0,0,0.42)] transition focus-within:border-[var(--border-strong)]">
+          {/* Top Context Strip (shown only in active docked chat; hero places pills below) */}
+          {!isHero && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)]/70 px-3 py-1.5 text-[12px] text-[var(--text-muted)]">
+              <button
+                type="button"
+                onClick={handleSelectWorkspaceFolder}
+                title={workspace?.root || "Select workspace folder"}
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer max-w-[220px]"
+              >
+                <Folder className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                <span className="truncate">{workspace?.name || "Workspace"}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+              </button>
+
+              <span className="h-3.5 w-px bg-[var(--border)]" />
+
+              <SelectPopover
+                value={planMode ? "plan" : "build"}
+                options={modeOptions}
+                onChange={(v) => setPlanMode(v === "plan")}
+                direction="up"
+                menuWidthClassName="w-68"
+                triggerClassName="text-[12px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                renderTriggerLabel={() => (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: modeColor }}
+                    />
+                    <span className="font-medium text-[var(--text)]">
+                      {planMode ? "Plan" : "Build"}
+                    </span>
+                  </span>
+                )}
+                title="Switch agent mode (Tab when prompt is empty)"
+              />
+
+              <SelectPopover
+                value={permissionMode}
+                options={PERM_OPTIONS}
+                onChange={(v) => updatePrefs({ permissionMode: v as PermissionMode })}
+                direction="up"
+                menuWidthClassName="w-56"
+                triggerClassName="text-[12px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                renderTriggerLabel={(sel) => (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Shield className="h-3.5 w-3.5 opacity-70" />
+                    <span>{sel?.label}</span>
+                  </span>
+                )}
+                title="Tool permission mode"
+              />
+            </div>
+          )}
+
           {/* Pending attachments strip */}
           {attachments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 px-3.5 pt-3">
               {attachments.map((a, idx) => (
                 <div
                   key={idx}
-                  className="flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+                  className="relative group flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]"
                 >
-                  <span className="max-w-[140px] truncate font-mono">{a.name}</span>
+                  {a.mimeType.startsWith("image/") && a.previewUrl ? (
+                    <img
+                      src={a.previewUrl}
+                      alt={a.name}
+                      className="h-8 w-8 rounded object-cover"
+                    />
+                  ) : (
+                    <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                  )}
+                  <span className="max-w-[140px] truncate">{a.name}</span>
                   <button
                     type="button"
                     onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="hover:text-[var(--danger)] cursor-pointer"
+                    className="rounded-full p-0.5 text-[var(--text-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--danger)] cursor-pointer"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -568,7 +629,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
           {/* Textarea */}
           <textarea
             ref={textareaRef}
-            rows={variant === "hero" ? 2 : 1}
+            rows={isHero ? 3 : 2}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onPaste={(e) => {
@@ -577,34 +638,24 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
               }
             }}
             onKeyDown={handleComposerKeyDown}
-            placeholder={
-              variant === "hero"
-                ? 'Ask anything... "Fix broken tests"'
-                : 'Ask anything... "Implement caching for this endpoint"'
-            }
-            className="block w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
+            placeholder="Ask anything, / for commands, @ for context..."
+            className={`block w-full resize-none bg-transparent px-4 pb-2 text-[14px] leading-relaxed text-[var(--text)] placeholder:text-[var(--text-muted)]/65 outline-none ${
+              isHero ? "pt-3.5" : "pt-3"
+            }`}
           />
 
-          {/* Inline Footer Controls (Zero native <select>!) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+          {/* Bottom Controls Row: + & Model on left; Effort & Send on right */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
             <div className="flex flex-wrap items-center gap-1">
-              {/* Build / Plan Mode Popover */}
-              <SelectPopover
-                value={planMode ? "plan" : "build"}
-                options={modeOptions}
-                onChange={(v) => setPlanMode(v === "plan")}
-                direction={popoverDir}
-                menuWidthClassName="w-68"
-                triggerClassName="hover:bg-[var(--surface-hover)] font-medium"
-                renderTriggerLabel={() => (
-                  <span style={{ color: modeColor }}>{planMode ? "Plan" : "Build"}</span>
-                )}
-                title="Switch agent mode (Tab when prompt is empty)"
-              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach image or file (or paste / drag-drop)"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
 
-              <span className="text-[var(--text-subtle)] text-[11px] select-none">·</span>
-
-              {/* Searchable Model Picker Popover */}
               <SelectPopover
                 value={selectedModel}
                 options={modelOptions}
@@ -613,20 +664,27 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                 searchPlaceholder="Filter models..."
                 direction={popoverDir}
                 menuWidthClassName="w-80"
-                triggerClassName="text-[var(--text)] hover:bg-[var(--surface-hover)] max-w-[230px]"
+                triggerClassName="text-[12.5px] text-[var(--text)] hover:bg-[var(--surface-hover)] max-w-[260px]"
+                renderTriggerLabel={(sel) => (
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                    <span className="truncate font-medium">
+                      {sel?.label || activeModelObj?.label || selectedModel}
+                    </span>
+                  </span>
+                )}
                 title="Select AI model"
               />
+            </div>
 
-              <span className="text-[var(--text-subtle)] text-[11px] select-none">·</span>
-
-              {/* Reasoning Effort Popover */}
+            <div className="flex items-center gap-1.5">
               <SelectPopover
                 value={reasoningEffort}
                 options={EFFORT_OPTIONS}
                 onChange={(v) => updatePrefs({ reasoningEffort: v as ReasoningEffort })}
                 direction={popoverDir}
                 menuWidthClassName="w-52"
-                triggerClassName="text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                triggerClassName="text-[12px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                 renderTriggerLabel={(sel) => (
                   <span
                     style={
@@ -641,52 +699,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                 title="Reasoning effort"
               />
 
-              {/* Permission Mode Popover */}
-              <SelectPopover
-                value={permissionMode}
-                options={PERM_OPTIONS}
-                onChange={(v) => updatePrefs({ permissionMode: v as PermissionMode })}
-                direction={popoverDir}
-                menuWidthClassName="w-56"
-                triggerClassName="text-[var(--text-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-muted)]"
-                renderTriggerLabel={(sel) => (
-                  <span className="inline-flex items-center gap-1">
-                    <Shield className="h-3 w-3 opacity-70" />
-                    <span>{sel?.label}</span>
-                  </span>
-                )}
-                title="Tool permission mode"
-              />
-            </div>
-
-            {/* Right Actions: Context ring, Attach image, Send/Stop */}
-            <div className="flex items-center gap-1">
-              <span
-                title={`Context window: ${
-                  activeModelObj?.context_window
-                    ? `${Math.round(activeModelObj.context_window / 1000)}k tokens`
-                    : "default"
-                }`}
-                className="flex h-7 w-7 items-center justify-center text-[var(--text-subtle)]"
-              >
-                <Circle className="h-3.5 w-3.5" />
-              </span>
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title="Attach image or file (or paste / drag-drop)"
-                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-              >
-                <ImagePlus className="h-3.5 w-3.5" />
-              </button>
-
               {streaming ? (
                 <button
                   type="button"
                   onClick={() => ipc.agentCancelTurn()}
                   title="Stop generating"
-                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--danger)] text-white hover:opacity-90 transition cursor-pointer"
+                  className={`flex h-8 w-8 items-center justify-center bg-[var(--danger)] text-white hover:opacity-90 transition cursor-pointer ${
+                    isHero ? "rounded-lg" : "rounded-full"
+                  }`}
                 >
                   <Square className="h-3 w-3 fill-current" />
                 </button>
@@ -696,9 +716,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                   disabled={!prompt.trim() && attachments.length === 0}
                   onClick={handleSend}
                   title="Send prompt (Enter)"
-                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                  className={`flex h-8 w-8 items-center justify-center transition cursor-pointer disabled:cursor-not-allowed ${
+                    isHero
+                      ? "rounded-lg bg-[var(--surface-hover)] text-[var(--text)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-45"
+                      : "rounded-full bg-[var(--accent)] text-white hover:brightness-110 disabled:opacity-35"
+                  }`}
                 >
-                  <ArrowUp className="h-3.5 w-3.5" />
+                  {isHero ? (
+                    <ArrowUp className="h-4 w-4" />
+                  ) : (
+                    <ArrowRight className="h-4 w-4" />
+                  )}
                 </button>
               )}
             </div>
@@ -717,105 +745,76 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
         if (e.dataTransfer.files?.length) addFilesAsAttachments(e.dataTransfer.files);
       }}
     >
-      {/* Collapsible Sessions Drawer */}
-      {sessionsDrawerOpen && (
-        <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
-          <div className="flex h-9 items-center justify-between border-b border-[var(--border)] px-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Sessions
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={handleNewChat}
-                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
-                title="New session"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setSessionsDrawerOpen(false)}
-                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
-                title="Close sidebar"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-            {sessions.length === 0 ? (
-              <p className="p-3 text-center text-[11px] text-[var(--text-subtle)]">
-                No saved sessions yet
-              </p>
-            ) : (
-              sessions.map((s) => (
-                <div
-                  key={s.id}
-                  onClick={() => handleLoadSession(s.id, s.preview)}
-                  className={`group flex items-start justify-between gap-2 rounded-md px-2.5 py-2 cursor-pointer transition ${
-                    activeSessionId === s.id
-                      ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                      : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium">{s.preview || "Untitled"}</p>
-                    <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-subtle)]">
-                      {s.model} · {s.message_count} msgs
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      await ipc.agentDeleteSession(s.id).catch(() => {});
-                      setSessions(sessions.filter((x) => x.id !== s.id));
-                    }}
-                    className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                    title="Delete session"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </aside>
-      )}
-
-      {/* === EMPTY START SCREEN (OpenCode TUI / Start Screen Vibe) === */}
+      {/* === EMPTY START SCREEN (Centered Emblem + Greeting, Centered Composer, Pills Below) === */}
       {messages.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-10 min-w-0">
-          <div className="w-full max-w-2xl flex flex-col items-center">
-            <OpenmiWordmark size="lg" className="mb-8" />
+        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-12 min-w-0 h-full bg-[var(--bg)]">
+          <div className="flex w-full max-w-[700px] flex-col items-center">
+            <div className="mb-8 flex flex-col items-center select-none">
+              <OpenmiMark className="h-14 w-14 text-[var(--text-muted)]/75 mb-4" />
+              <h1 className="text-center text-[22px] sm:text-[24px] font-medium tracking-[-0.025em] text-[var(--text)]">
+                {displayName
+                  ? `Welcome back, ${displayName}. Where should we pick up?`
+                  : "Welcome back. Where should we pick up?"}
+              </h1>
+            </div>
 
             {renderComposerCard("hero")}
 
-            {/* Right-aligned subtle keybind hints matching 3077.jpg */}
-            <div className="mt-2.5 flex w-full items-center justify-end gap-4 px-1 text-[11px] text-[var(--text-subtle)] select-none">
-              <span>
-                <span className="font-mono font-medium text-[var(--text-muted)]">tab</span>{" "}
-                {planMode ? "build mode" : "plan mode"}
-              </span>
-              <span>
-                <span className="font-mono font-medium text-[var(--text-muted)]">ctrl+k</span>{" "}
-                commands
-              </span>
-              <span>
-                <span className="font-mono font-medium text-[var(--text-muted)]">@</span> files
-              </span>
-            </div>
+            {/* Centered Workspace + Mode/Permission Pills Below Composer */}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
+              <button
+                type="button"
+                onClick={handleSelectWorkspaceFolder}
+                title={workspace?.root || "Select workspace folder"}
+                className="inline-flex items-center gap-2 rounded-lg px-2 py-1 text-[12.5px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer max-w-[240px]"
+              >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--surface-elevated)] border border-[var(--border-strong)] text-[11px] font-semibold text-[var(--text)]">
+                  {workspaceInitial}
+                </span>
+                <span className="truncate font-medium text-[var(--text)]/90">
+                  {workspace?.name || "Default Project"}
+                </span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+              </button>
 
-            {/* Single centered Tip row matching 3077.jpg */}
-            <div className="mt-10 flex items-center gap-2 text-xs text-[var(--text-muted)]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-amber)] shrink-0" />
-              <span className="font-medium text-[var(--accent-amber)]">Tip</span>
-              <span>
-                Use <span className="font-mono text-[var(--text)]">@file</span> to ground context, or
-                open <span className="font-mono text-[var(--text)]">Ctrl+K</span> for quick actions
-              </span>
+              <SelectPopover
+                value={planMode ? "plan" : "build"}
+                options={modeOptions}
+                onChange={(v) => setPlanMode(v === "plan")}
+                direction="up"
+                menuWidthClassName="w-68"
+                triggerClassName="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[12px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                renderTriggerLabel={() => (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: planMode ? "var(--accent-amber)" : "var(--accent)",
+                      }}
+                    />
+                    <span className="font-medium text-[var(--text)]">
+                      {planMode ? "Plan" : "Build"}
+                    </span>
+                  </span>
+                )}
+                title="Switch agent mode (Tab when prompt is empty)"
+              />
+
+              <SelectPopover
+                value={permissionMode}
+                options={PERM_OPTIONS}
+                onChange={(v) => updatePrefs({ permissionMode: v as PermissionMode })}
+                direction="up"
+                menuWidthClassName="w-56"
+                triggerClassName="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[12px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                renderTriggerLabel={(sel) => (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Shield className="h-3.5 w-3.5 opacity-70" />
+                    <span>{sel?.label}</span>
+                  </span>
+                )}
+                title="Tool permission mode"
+              />
             </div>
           </div>
         </div>
@@ -1129,8 +1128,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
             </div>
 
             {/* Bottom Docked Composer */}
-            <div className="shrink-0 bg-[var(--bg)] px-4 pb-3 pt-2">
-              <div className="mx-auto max-w-3xl">{renderComposerCard("docked")}</div>
+            <div className="shrink-0 bg-[var(--bg)] px-4 pb-5 pt-2">
+              <div className="mx-auto w-full max-w-[740px]">{renderComposerCard()}</div>
             </div>
           </div>
 

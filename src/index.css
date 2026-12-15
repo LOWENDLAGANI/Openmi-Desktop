@@ -1,18 +1,18 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #0d0d0d;
-  --surface: #131313;
-  --surface-elevated: #1a1a1a;
-  --surface-hover: #212121;
-  --border: #242424;
-  --border-strong: #333333;
-  --text: #ededed;
-  --text-muted: #8a8a8a;
-  --text-subtle: #5c5c5c;
-  --primary: #ededed;
-  --primary-fg: #0d0d0d;
-  --accent: #60a5fa;
+  --bg: #050506;
+  --surface: #0f0f12;
+  --surface-elevated: #17171c;
+  --surface-hover: #202027;
+  --border: #222229;
+  --border-strong: #32323c;
+  --text: #f4f4f6;
+  --text-muted: #9696a2;
+  --text-subtle: #62626e;
+  --primary: #f4f4f6;
+  --primary-fg: #09090b;
+  --accent: #3b82f6;
   --accent-amber: #f59e0b;
   --danger: #ef4444;
   --success: #22c55e;
@@ -32,10 +32,12 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--bg);
+  background-color: var(--surface);
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: calc(13.5px * var(--ui-scale));
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  letter-spacing: -0.011em;
+  font-size: calc(14px * var(--ui-scale));
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;

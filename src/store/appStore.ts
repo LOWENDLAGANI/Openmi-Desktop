@@ -259,7 +259,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   commandPaletteOpen: false,
   checkpointDrawerOpen: true,
   reviewPaneWidth: 460,
-  sessionsDrawerOpen: false,
+  sessionsDrawerOpen: true,
   bindAccountOpen: false,
   adminUnlocked: false,
   logoClickCount: 0,
@@ -291,7 +291,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   notifications: [],
   updater: {
     status: "idle",
-    currentVersion: "1.2.0",
+    currentVersion: "1.3.0",
     availableVersion: null,
     releaseNotes: null,
     downloadedBytes: 0,
