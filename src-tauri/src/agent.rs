@@ -207,11 +207,13 @@ pub async fn agent_send_message(
         .run_turn_with_attachments(&input.prompt, attachments.clone(), tx.clone(), cancel.clone())
         .await;
 
+    let mut refreshed_session_ok = false;
     if matches!(turn_result, Err(openmi_core::CoreError::Unauthorized)) {
         if let Ok(refreshed) = state
             .force_refresh_tokens(Some(&tokens.access_token))
             .await
         {
+            refreshed_session_ok = true;
             let refreshed_base = refreshed
                 .api_base_url
                 .clone()
@@ -265,8 +267,28 @@ pub async fn agent_send_message(
 
     turn_result.map_err(|e| match e {
         openmi_core::CoreError::Unauthorized => {
-            let _ = state.token_store.clear_tokens();
-            "Your session has expired. Please sign in again.".to_string()
+            if refreshed_session_ok {
+                // Token refresh succeeded, so the user's Openmi login is still valid.
+                // A repeated 401/403 from `/functions/v1/chat` indicates an upstream/provider
+                // rejection (e.g. fallback model provider key/access error) — never clear tokens.
+                "The AI provider rejected this request (HTTP 401/403). Your Openmi login is still active — please try again or switch models.".to_string()
+            } else {
+                // `force_refresh_tokens` already clears tokens when the refresh token is revoked
+                // or missing; only trigger sign-out UI if tokens were actually cleared.
+                let still_signed_in = state
+                    .token_store
+                    .load_tokens()
+                    .ok()
+                    .flatten()
+                    .map(|t| !t.access_token.trim().is_empty())
+                    .unwrap_or(false);
+                if still_signed_in {
+                    "Could not verify your session with the server. Please try again in a moment."
+                        .to_string()
+                } else {
+                    "Your session has expired. Please sign in again.".to_string()
+                }
+            }
         }
         other => other.to_string(),
     })
