@@ -10,6 +10,7 @@ import {
 } from "../lib/ipc";
 import { applyThemeToDocument, CustomPalette, ThemeMode } from "../lib/theme";
 import { FALLBACK_IDR_RATES } from "../lib/currency";
+import type { UpdaterState } from "../lib/updater";
 
 export type NavTab =
   | "chat"
@@ -195,8 +196,9 @@ interface AppStoreState extends PersistedPrefs {
   terminalTabs: TerminalTab[];
   activeTerminalTabId: string | null;
 
-  // Notifications
+  // Notifications & updater
   notifications: NotificationItem[];
+  updater: UpdaterState;
 
   // Actions
   setActiveTab: (tab: NavTab) => void;
@@ -232,6 +234,8 @@ interface AppStoreState extends PersistedPrefs {
   markTerminalExited: (id: string) => void;
   setActiveTerminalTabId: (id: string | null) => void;
   setNotifications: (items: NotificationItem[]) => void;
+  setUpdater: (patch: Partial<UpdaterState>) => void;
+  dismissUpdateBanner: () => void;
   updatePrefs: (patch: Partial<PersistedPrefs>) => void;
   addCustomPalette: (palette: CustomPalette) => void;
   deleteCustomPalette: (id: string) => void;
@@ -285,6 +289,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeTerminalTabId: null,
 
   notifications: [],
+  updater: {
+    status: "idle",
+    currentVersion: "1.2.0",
+    availableVersion: null,
+    releaseNotes: null,
+    downloadedBytes: 0,
+    totalBytes: null,
+    percent: null,
+    error: null,
+    dismissedVersion: null,
+    lastCheckedAt: null,
+    source: null,
+  },
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setTerminalDockOpen: (terminalDockOpen) => set({ terminalDockOpen }),
@@ -371,6 +388,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })),
   setActiveTerminalTabId: (activeTerminalTabId) => set({ activeTerminalTabId }),
   setNotifications: (notifications) => set({ notifications }),
+  setUpdater: (patch) =>
+    set((state) => ({
+      updater: { ...state.updater, ...patch },
+    })),
+  dismissUpdateBanner: () =>
+    set((state) => ({
+      updater: {
+        ...state.updater,
+        dismissedVersion: state.updater.availableVersion,
+      },
+    })),
 
   updatePrefs: (patch) => {
     const s = get();

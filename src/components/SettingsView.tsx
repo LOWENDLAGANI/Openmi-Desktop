@@ -1,7 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { check as checkUpdater } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { Download, Link2, LogOut, Palette, Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, Download, Link2, Loader2, LogOut, Palette, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   BUILTIN_PALETTES,
   OPENMI_FONTS,
@@ -9,6 +7,7 @@ import {
   ThemeMode,
 } from "../lib/theme";
 import { ipc } from "../lib/ipc";
+import { checkForUpdates, downloadAndInstallUpdate, formatBytes } from "../lib/updater";
 import { useAppStore } from "../store/appStore";
 import { SelectPopover } from "./Dropdown";
 import { OpenmiGlyph } from "./OpenmiWordmark";
@@ -23,6 +22,7 @@ export const SettingsView: React.FC = () => {
     reduceMotion,
     auth,
     setAuth,
+    updater,
     updatePrefs,
     addCustomPalette,
     deleteCustomPalette,
@@ -35,27 +35,19 @@ export const SettingsView: React.FC = () => {
   const [makerName, setMakerName] = useState("My OKLCH Theme");
   const [makerHue, setMakerHue] = useState(215);
   const [makerChroma, setMakerChroma] = useState(0.17);
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
   const fontOptions = useMemo(
     () => OPENMI_FONTS.map((f) => ({ value: f.id, label: f.label })),
     [],
   );
 
-  const handleCheckUpdate = async () => {
-    setUpdateMsg("Checking for signed updates...");
-    try {
-      const update = await checkUpdater();
-      if (!update) {
-        setUpdateMsg("You are on the latest version (v1.1.0).");
-        return;
-      }
-      setUpdateMsg(`Downloading v${update.version}...`);
-      await update.downloadAndInstall();
-      await relaunch();
-    } catch (e) {
-      setUpdateMsg(`Update check: ${String(e)}`);
-    }
+  const updaterBusy =
+    updater.status === "checking" ||
+    updater.status === "downloading" ||
+    updater.status === "installing";
+
+  const handleCheckUpdate = () => {
+    checkForUpdates({ silent: false, source: "manual" }).catch(() => {});
   };
 
   return (
@@ -73,7 +65,9 @@ export const SettingsView: React.FC = () => {
               <OpenmiGlyph className="h-5 w-5" />
             </button>
             <div>
-              <div className="text-sm font-semibold text-[var(--text)]">Openmi Desktop v1.1.0</div>
+              <div className="text-sm font-semibold text-[var(--text)]">
+                Openmi Desktop v{updater.currentVersion}
+              </div>
               <div className="text-[var(--text-muted)]">
                 Signed in as{" "}
                 <span className="font-mono text-[var(--text)]">
@@ -98,10 +92,16 @@ export const SettingsView: React.FC = () => {
             </button>
             <button
               type="button"
+              disabled={updaterBusy}
               onClick={handleCheckUpdate}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[var(--text)] hover:border-[var(--border-strong)] disabled:opacity-55 transition cursor-pointer disabled:cursor-not-allowed"
             >
-              <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Check Updates
+              {updater.status === "checking" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" />
+              ) : (
+                <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              )}
+              {updater.status === "checking" ? "Checking..." : "Check Updates"}
             </button>
             <button
               type="button"
@@ -116,9 +116,95 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        {updateMsg && (
-          <div className="rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-3.5 py-2 text-[var(--text)]">
-            {updateMsg}
+        {/* Updater status & live download progress */}
+        {updater.status !== "idle" && (
+          <div
+            className={`rounded-md border px-3.5 py-2.5 space-y-2 ${
+              updater.status === "error"
+                ? "border-[var(--danger)]/35 bg-[var(--danger)]/10 text-[var(--danger)]"
+                : "border-[var(--accent)]/35 bg-[var(--accent)]/10 text-[var(--text)]"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {updater.status === "checking" ||
+                updater.status === "downloading" ||
+                updater.status === "installing" ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                ) : updater.status === "up_to_date" ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                )}
+
+                <span className="truncate">
+                  {updater.status === "checking" && "Checking for signed updates..."}
+                  {updater.status === "up_to_date" &&
+                    `You are on the latest version (v${updater.currentVersion}).`}
+                  {updater.status === "available" &&
+                    `Openmi Desktop v${updater.availableVersion} is ready to install.`}
+                  {updater.status === "downloading" &&
+                    `Downloading v${updater.availableVersion}...`}
+                  {updater.status === "installing" &&
+                    `Installing v${updater.availableVersion} & restarting...`}
+                  {updater.status === "error" &&
+                    `Update check: ${updater.error || "Unknown error"}`}
+                </span>
+              </div>
+
+              {updater.status === "available" && (
+                <button
+                  type="button"
+                  onClick={() => downloadAndInstallUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
+                >
+                  <Download className="h-3 w-3" /> Download & Restart
+                </button>
+              )}
+
+              {updater.status === "error" && (
+                <button
+                  type="button"
+                  onClick={
+                    updater.availableVersion ? () => downloadAndInstallUpdate() : handleCheckUpdate
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--danger)]/40 bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" /> Retry
+                </button>
+              )}
+            </div>
+
+            {(updater.status === "downloading" || updater.status === "installing") && (
+              <div className="space-y-1">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                  <div
+                    className={`h-full rounded-full bg-[var(--accent)] transition-all duration-150 ${
+                      updater.percent === null && updater.status === "downloading"
+                        ? "w-1/2 animate-pulse"
+                        : ""
+                    }`}
+                    style={
+                      updater.percent !== null
+                        ? { width: `${updater.percent}%` }
+                        : updater.status === "installing"
+                          ? { width: "100%" }
+                          : undefined
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
+                  <span>
+                    {updater.status === "installing"
+                      ? "Verifying signature & launching installer..."
+                      : updater.totalBytes
+                        ? `${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}`
+                        : `${formatBytes(updater.downloadedBytes)} downloaded`}
+                  </span>
+                  <span>{updater.percent !== null ? `${updater.percent}%` : ""}</span>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

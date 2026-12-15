@@ -6,21 +6,33 @@ import {
   ChevronDown,
   Command,
   CreditCard,
+  Download,
+  ExternalLink,
   FolderTree,
   KeyRound,
+  Loader2,
   MessageSquare,
   PanelBottom,
   PanelLeft,
   PanelRight,
   Plus,
+  RefreshCw,
   Server,
   Settings,
   Shield,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { ipc, isTauriRuntime } from "./lib/ipc";
 import { formatTokenBalanceM } from "./lib/currency";
+import {
+  checkForUpdates,
+  downloadAndInstallUpdate,
+  formatBytes,
+  isVersionBelow,
+  loadCurrentAppVersion,
+} from "./lib/updater";
 import { CreditBalance, NavTab, NotificationItem, useAppStore } from "./store/appStore";
 import { AuthGate } from "./components/AuthGate";
 import { ChatView } from "./components/ChatView";
@@ -35,18 +47,6 @@ import { AdminView } from "./components/AdminView";
 import { CommandPalette } from "./components/CommandPalette";
 import { BindAccountModal } from "./components/BindAccountModal";
 import { OpenmiGlyph } from "./components/OpenmiWordmark";
-
-const APP_VERSION = "1.1.0";
-
-function isVersionBelow(current: string, minimum: string): boolean {
-  const a = current.split(".").map((n) => parseInt(n, 10) || 0);
-  const b = minimum.split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    if ((a[i] || 0) < (b[i] || 0)) return true;
-    if ((a[i] || 0) > (b[i] || 0)) return false;
-  }
-  return false;
-}
 
 function countMcpServers(jsonText: string): number {
   try {
@@ -98,6 +98,8 @@ export const App: React.FC = () => {
     updatePrefs,
     notifications,
     setNotifications,
+    updater,
+    dismissUpdateBanner,
     activeTerminalTabId,
     addTerminalTab,
     detectedShells,
@@ -181,8 +183,14 @@ export const App: React.FC = () => {
       return;
     }
 
+    loadCurrentAppVersion().catch(() => {});
     ipc.authGetSession().then(setAuth).catch(() => {});
     ipc.cloudGetConfig().then(setRuntimeConfig).catch(() => {});
+
+    // Non-blocking silent startup update check
+    const startupUpdateTimer = window.setTimeout(() => {
+      checkForUpdates({ silent: true, source: "auto" }).catch(() => {});
+    }, 2000);
 
     const unlistenTray = listen<string>("tray-action", (ev) => {
       if (ev.payload === "new_chat") {
@@ -201,10 +209,24 @@ export const App: React.FC = () => {
     });
 
     return () => {
+      window.clearTimeout(startupUpdateTimer);
       unlistenTray.then((f) => f());
       unlistenDeepLink.then((f) => f());
     };
   }, [setAuth, setRuntimeConfig, setActiveTab, setWorkspace, setCredits, setModels]);
+
+  const forceUpdateRequired = Boolean(
+    runtimeConfig?.desktop_force_update &&
+      isVersionBelow(updater.currentVersion, runtimeConfig.min_desktop_version),
+  );
+
+  // Immediately check for a signed update if the cloud force-update gate is active
+  useEffect(() => {
+    if (!forceUpdateRequired || !isTauriRuntime()) return;
+    if (updater.status === "idle") {
+      checkForUpdates({ silent: false, source: "force" }).catch(() => {});
+    }
+  }, [forceUpdateRequired, updater.status]);
 
   // Load workspace, models, credits, MCP count, sessions, and poll notifications every 60s when signed in
   useEffect(() => {
@@ -331,26 +353,116 @@ export const App: React.FC = () => {
     window.addEventListener("mouseup", onUp);
   };
 
-  // Mandatory desktop update gate
-  if (
-    runtimeConfig?.desktop_force_update &&
-    isVersionBelow(APP_VERSION, runtimeConfig.min_desktop_version)
-  ) {
+  // Mandatory desktop update gate (wired to in-app Tauri updater + manual fallback)
+  if (forceUpdateRequired && runtimeConfig) {
+    const busy =
+      updater.status === "checking" ||
+      updater.status === "downloading" ||
+      updater.status === "installing";
+
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--bg)] p-6">
-        <div className="max-w-md rounded-lg border border-[var(--warning)]/40 bg-[var(--surface)] p-6 text-center space-y-3">
-          <h1 className="text-base font-semibold">Update Required</h1>
-          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-            Openmi Desktop v{APP_VERSION} is below the minimum required version v
-            {runtimeConfig.min_desktop_version}. Download the latest release to continue.
-          </p>
-          <button
-            type="button"
-            onClick={() => ipc.cloudOpenExternal("https://www.openmi.space/download")}
-            className="rounded-md bg-[var(--primary)] px-4 py-2 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
-          >
-            Download Latest Release
-          </button>
+        <div className="w-full max-w-md rounded-lg border border-[var(--warning)]/40 bg-[var(--surface)] p-6 text-center space-y-4">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-[var(--warning)]/40 bg-[var(--warning)]/10 text-[var(--warning)]">
+            {busy ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Download className="h-5 w-5" />
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-base font-semibold text-[var(--text)]">Update Required</h1>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              Openmi Desktop <span className="font-mono text-[var(--text)]">v{updater.currentVersion}</span>{" "}
+              is below the minimum required version{" "}
+              <span className="font-mono text-[var(--text)]">v{runtimeConfig.min_desktop_version}</span>.
+              Install the latest signed release to continue.
+            </p>
+          </div>
+
+          {(updater.status === "downloading" || updater.status === "installing") && (
+            <div className="space-y-1.5 text-left rounded-md border border-[var(--border)] bg-[var(--bg)] p-3">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[var(--text)] font-medium">
+                  {updater.status === "installing"
+                    ? `Installing v${updater.availableVersion ?? runtimeConfig.min_desktop_version}...`
+                    : `Downloading v${updater.availableVersion ?? runtimeConfig.min_desktop_version}...`}
+                </span>
+                <span className="font-mono text-[var(--text-muted)]">
+                  {updater.percent !== null ? `${updater.percent}%` : formatBytes(updater.downloadedBytes)}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                <div
+                  className={`h-full rounded-full bg-[var(--primary)] transition-all duration-150 ${
+                    updater.percent === null && updater.status === "downloading" ? "w-1/2 animate-pulse" : ""
+                  }`}
+                  style={
+                    updater.percent !== null
+                      ? { width: `${updater.percent}%` }
+                      : updater.status === "installing"
+                        ? { width: "100%" }
+                        : undefined
+                  }
+                />
+              </div>
+              {updater.status === "downloading" && (
+                <div className="text-[10px] font-mono text-[var(--text-subtle)]">
+                  {updater.totalBytes
+                    ? `${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}`
+                    : `${formatBytes(updater.downloadedBytes)} downloaded`}
+                </div>
+              )}
+            </div>
+          )}
+
+          {updater.status === "checking" && (
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Checking signed release feed...
+            </div>
+          )}
+
+          {updater.status === "error" && updater.error && (
+            <div className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger)]/10 px-3 py-2 text-left text-[11px] text-[var(--danger)] break-words">
+              {updater.error}
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => downloadAndInstallUpdate()}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[var(--primary)] px-4 py-2 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-55 transition cursor-pointer disabled:cursor-not-allowed"
+            >
+              {busy ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {updater.status === "checking"
+                    ? "Checking for Update..."
+                    : updater.status === "installing"
+                      ? "Installing & Restarting..."
+                      : "Downloading Update..."}
+                </>
+              ) : (
+                <>
+                  <Download className="h-3.5 w-3.5" />
+                  {updater.availableVersion
+                    ? `Download & Install v${updater.availableVersion}`
+                    : updater.status === "error"
+                      ? "Retry In-App Update"
+                      : "Check & Install Update"}
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => ipc.cloudOpenExternal("https://www.openmi.space/download")}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-2 text-xs text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> Download Manually (openmi.space)
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -362,6 +474,11 @@ export const App: React.FC = () => {
 
   const unreadCount = notifications.filter((n) => !n.read).length;
   const totalBalanceUnits = (credits?.pass_quota_remaining ?? 0) + (credits?.quota_wallet ?? 0);
+  const hasAvailableUpdate =
+    updater.availableVersion !== null &&
+    (updater.status === "available" ||
+      updater.status === "downloading" ||
+      updater.status === "installing");
 
   const primaryRailItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     { id: "chat", label: "Workspace Chat", icon: <MessageSquare className="h-[18px] w-[18px]" /> },
@@ -379,7 +496,12 @@ export const App: React.FC = () => {
       icon: <Bell className="h-[17px] w-[17px]" />,
       badge: unreadCount > 0 ? unreadCount : undefined,
     },
-    { id: "settings", label: "Settings", icon: <Settings className="h-[17px] w-[17px]" /> },
+    {
+      id: "settings",
+      label: hasAvailableUpdate ? `Settings (v${updater.availableVersion} ready)` : "Settings",
+      icon: <Settings className="h-[17px] w-[17px]" />,
+      badge: hasAvailableUpdate ? 1 : undefined,
+    },
     ...(adminUnlocked
       ? [{ id: "admin" as NavTab, label: "Admin Panel", icon: <Shield className="h-[17px] w-[17px]" /> }]
       : []),
@@ -407,7 +529,7 @@ export const App: React.FC = () => {
             type="button"
             onClick={() => registerLogoClick()}
             className="mb-1 flex h-8 w-8 items-center justify-center rounded-md text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
-            title={`Openmi Desktop v${APP_VERSION}`}
+            title={`Openmi Desktop v${updater.currentVersion}`}
           >
             <OpenmiGlyph className="h-[18px] w-[18px]" />
           </button>
@@ -645,6 +767,115 @@ export const App: React.FC = () => {
             </button>
           </div>
         </header>
+
+        {/* Non-intrusive Auto-Update Banner */}
+        {((updater.status === "available" &&
+          updater.availableVersion &&
+          updater.dismissedVersion !== updater.availableVersion) ||
+          updater.status === "downloading" ||
+          updater.status === "installing" ||
+          (updater.status === "error" &&
+            updater.availableVersion !== null &&
+            activeTab !== "settings")) && (
+          <div className="shrink-0 border-b border-[var(--accent)]/30 bg-[var(--accent)]/10 px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {updater.status === "downloading" || updater.status === "installing" ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                )}
+                <span className="text-[var(--text)] truncate">
+                  {updater.status === "available" && (
+                    <>
+                      Openmi Desktop{" "}
+                      <span className="font-mono font-medium">v{updater.availableVersion}</span> is
+                      available
+                    </>
+                  )}
+                  {updater.status === "downloading" && (
+                    <>
+                      Downloading{" "}
+                      <span className="font-mono font-medium">v{updater.availableVersion}</span>
+                      {" · "}
+                      <span className="font-mono text-[var(--text-muted)]">
+                        {updater.percent !== null ? `${updater.percent}%` : ""}
+                        {updater.totalBytes
+                          ? `${updater.percent !== null ? " (" : ""}${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}${updater.percent !== null ? ")" : ""}`
+                          : ` ${formatBytes(updater.downloadedBytes)}`}
+                      </span>
+                    </>
+                  )}
+                  {updater.status === "installing" && (
+                    <>
+                      Installing{" "}
+                      <span className="font-mono font-medium">v{updater.availableVersion}</span> &
+                      restarting...
+                    </>
+                  )}
+                  {updater.status === "error" && (
+                    <span className="text-[var(--danger)]">
+                      Update failed: {updater.error || "Unknown error"}
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {updater.status === "downloading" && (
+                  <div className="w-28 h-1.5 overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                    <div
+                      className={`h-full rounded-full bg-[var(--accent)] transition-all duration-150 ${
+                        updater.percent === null ? "w-1/2 animate-pulse" : ""
+                      }`}
+                      style={updater.percent !== null ? { width: `${updater.percent}%` } : undefined}
+                    />
+                  </div>
+                )}
+
+                {updater.status === "available" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => downloadAndInstallUpdate()}
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
+                    >
+                      Update & Restart
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dismissUpdateBanner()}
+                      title="Dismiss until next version"
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+
+                {updater.status === "error" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => downloadAndInstallUpdate()}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dismissUpdateBanner()}
+                      title="Dismiss"
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Active View */}
         <main className="flex-1 min-h-0 overflow-hidden select-text">

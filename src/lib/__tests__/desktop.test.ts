@@ -8,6 +8,7 @@ import {
 import { convertFromIdr, formatPriceFromIdr, formatTokenBalanceM } from "../currency";
 import { isShellLanguage, parseStreamingMarkdown } from "../markdown";
 import { buildSplitRows, parseUnifiedDiff } from "../diffParser";
+import { computeDownloadPercent, formatBytes, isVersionBelow } from "../updater";
 import { useAppStore } from "../../store/appStore";
 
 describe("OKLCH theme engine", () => {
@@ -99,3 +100,47 @@ describe("Zustand appStore", () => {
     expect(useAppStore.getState().credits?.quota_wallet).toBe(2_345_000);
   });
 });
+
+describe("Desktop auto-updater helpers & store state", () => {
+  it("compares semantic versions including optional v-prefix", () => {
+    expect(isVersionBelow("1.1.0", "1.2.0")).toBe(true);
+    expect(isVersionBelow("v1.1.0", "v1.1.1")).toBe(true);
+    expect(isVersionBelow("1.2.0", "1.2.0")).toBe(false);
+    expect(isVersionBelow("2.0.0", "1.9.9")).toBe(false);
+  });
+
+  it("formats bytes and computes bounded download percentages", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(12 * 1024 * 1024)).toBe("12.0 MB");
+
+    expect(computeDownloadPercent(50, 200)).toBe(25);
+    expect(computeDownloadPercent(300, 200)).toBe(100);
+    expect(computeDownloadPercent(50, null)).toBeNull();
+    expect(computeDownloadPercent(50, 0)).toBeNull();
+  });
+
+  it("tracks updater progress and banner dismissal in appStore", () => {
+    const store = useAppStore.getState();
+    store.setUpdater({
+      status: "available",
+      availableVersion: "1.2.0",
+      source: "auto",
+    });
+    expect(useAppStore.getState().updater.availableVersion).toBe("1.2.0");
+
+    store.dismissUpdateBanner();
+    expect(useAppStore.getState().updater.dismissedVersion).toBe("1.2.0");
+
+    store.setUpdater({
+      status: "downloading",
+      downloadedBytes: 5_242_880,
+      totalBytes: 10_485_760,
+      percent: 50,
+    });
+    expect(useAppStore.getState().updater.status).toBe("downloading");
+    expect(useAppStore.getState().updater.percent).toBe(50);
+  });
+});
+
