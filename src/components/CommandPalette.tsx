@@ -19,12 +19,19 @@ export const CommandPalette: React.FC = () => {
     setTerminalDockOpen,
     checkpointDrawerOpen,
     setCheckpointDrawerOpen,
+    sessionsDrawerOpen,
+    setSessionsDrawerOpen,
+    planMode,
+    setPlanMode,
     setMessages,
     setTodos,
+    setCheckpoints,
+    setActiveSession,
     adminUnlocked,
   } = useAppStore();
 
   const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -39,6 +46,13 @@ export const CommandPalette: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setCommandPaletteOpen]);
 
+  useEffect(() => {
+    if (!commandPaletteOpen) {
+      setQuery("");
+      setSelectedIndex(0);
+    }
+  }, [commandPaletteOpen]);
+
   if (!commandPaletteOpen) return null;
 
   const nav = (tab: NavTab) => {
@@ -47,46 +61,66 @@ export const CommandPalette: React.FC = () => {
   };
 
   const commands: CommandItem[] = [
-    { id: "chat", label: "Go to Chat Studio", hint: "Agent", run: () => nav("chat") },
-    { id: "explorer", label: "Go to File Explorer & Editor", hint: "Files", run: () => nav("explorer") },
-    { id: "terminal", label: "Go to Multi-Tab Terminal", hint: "ConPTY", run: () => nav("terminal") },
-    { id: "mcp", label: "Go to MCP & Skills Manager", hint: "Config", run: () => nav("mcp") },
-    { id: "plans", label: "Go to Plans & Receipts", hint: "Billing", run: () => nav("plans") },
-    { id: "byok", label: "Go to BYOK Providers", hint: "API Keys", run: () => nav("byok") },
-    { id: "notifications", label: "Go to Notifications Inbox", hint: "Alerts", run: () => nav("notifications") },
-    { id: "settings", label: "Go to Themes & Settings", hint: "OKLCH", run: () => nav("settings") },
-    ...(adminUnlocked
-      ? [{ id: "admin", label: "Go to Hidden Admin Panel", hint: "Admin", run: () => nav("admin") }]
-      : []),
     {
       id: "new-chat",
-      label: "Start New Chat",
+      label: "New Session",
       hint: "Action",
       run: () => {
         ipc.agentNewChat().catch(() => {});
         setMessages([]);
         setTodos([]);
+        setCheckpoints({ count: 0, latest_files: [], diff: "" });
+        setActiveSession(null, "New session");
         nav("chat");
       },
     },
     {
+      id: "toggle-plan",
+      label: planMode ? "Switch to Build Mode" : "Switch to Plan Mode",
+      hint: "Mode",
+      run: () => {
+        setPlanMode(!planMode);
+        setCommandPaletteOpen(false);
+      },
+    },
+    {
+      id: "toggle-diff",
+      label: checkpointDrawerOpen ? "Hide Review Split Pane" : "Show Review Split Pane",
+      hint: "View",
+      run: () => {
+        setCheckpointDrawerOpen(!checkpointDrawerOpen);
+        setCommandPaletteOpen(false);
+      },
+    },
+    {
+      id: "toggle-sessions",
+      label: sessionsDrawerOpen ? "Hide Sessions Sidebar" : "Show Sessions Sidebar",
+      hint: "View",
+      run: () => {
+        setSessionsDrawerOpen(!sessionsDrawerOpen);
+        setCommandPaletteOpen(false);
+      },
+    },
+    {
       id: "toggle-dock",
-      label: terminalDockOpen ? "Close Split Terminal Dock" : "Open Split Terminal Dock",
+      label: terminalDockOpen ? "Close Terminal Dock" : "Open Terminal Dock",
       hint: "View",
       run: () => {
         setTerminalDockOpen(!terminalDockOpen);
         setCommandPaletteOpen(false);
       },
     },
-    {
-      id: "toggle-diff",
-      label: checkpointDrawerOpen ? "Hide Checkpoint Diff Drawer" : "Show Checkpoint Diff Drawer",
-      hint: "Undo",
-      run: () => {
-        setCheckpointDrawerOpen(!checkpointDrawerOpen);
-        setCommandPaletteOpen(false);
-      },
-    },
+    { id: "chat", label: "Go to Workspace Chat", hint: "Agent", run: () => nav("chat") },
+    { id: "explorer", label: "Go to File Explorer & Editor", hint: "Files", run: () => nav("explorer") },
+    { id: "terminal", label: "Go to Multi-Tab Terminal", hint: "ConPTY", run: () => nav("terminal") },
+    { id: "mcp", label: "Go to MCP & Skills", hint: "Config", run: () => nav("mcp") },
+    { id: "plans", label: "Go to Plans & Receipts", hint: "Billing", run: () => nav("plans") },
+    { id: "byok", label: "Go to BYOK Providers", hint: "Keys", run: () => nav("byok") },
+    { id: "notifications", label: "Go to Inbox", hint: "Alerts", run: () => nav("notifications") },
+    { id: "settings", label: "Go to Themes & Settings", hint: "Prefs", run: () => nav("settings") },
+    ...(adminUnlocked
+      ? [{ id: "admin", label: "Go to Admin Panel", hint: "Admin", run: () => nav("admin") }]
+      : []),
   ];
 
   const q = query.trim().toLowerCase();
@@ -94,42 +128,71 @@ export const CommandPalette: React.FC = () => {
     (c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q),
   );
 
+  const safeIndex = Math.min(selectedIndex, Math.max(0, filtered.length - 1));
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-20 p-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 pt-20 p-4 backdrop-blur-[2px]"
       onClick={() => setCommandPaletteOpen(false)}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
+        className="w-full max-w-lg overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] shadow-2xl shadow-black/60"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-2.5">
           <Search className="h-4 w-4 text-[var(--text-muted)]" />
           <input
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSelectedIndex((i) => Math.min(filtered.length - 1, i + 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setSelectedIndex((i) => Math.max(0, i - 1));
+              } else if (e.key === "Enter" && filtered[safeIndex]) {
+                e.preventDefault();
+                filtered[safeIndex].run();
+              }
+            }}
             placeholder="Type a command or destination..."
-            className="flex-1 bg-transparent text-sm outline-none"
+            className="flex-1 bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
           />
-          <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+          <kbd className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
             ESC
           </kbd>
         </div>
-        <div className="max-h-72 overflow-y-auto p-1.5">
-          {filtered.map((cmd) => (
-            <button
-              key={cmd.id}
-              type="button"
-              onClick={cmd.run}
-              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--primary)]/15 cursor-pointer"
-            >
-              <span>{cmd.label}</span>
-              <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                {cmd.hint}
-              </span>
-            </button>
-          ))}
+
+        <div className="max-h-72 overflow-y-auto p-1">
+          {filtered.length === 0 ? (
+            <div className="py-6 text-center text-xs text-[var(--text-subtle)]">
+              No matching commands
+            </div>
+          ) : (
+            filtered.map((cmd, idx) => (
+              <button
+                key={cmd.id}
+                type="button"
+                onMouseEnter={() => setSelectedIndex(idx)}
+                onClick={cmd.run}
+                className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs transition cursor-pointer ${
+                  idx === safeIndex
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                <span>{cmd.label}</span>
+                <span className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-subtle)]">
+                  {cmd.hint}
+                </span>
+              </button>
+            ))
+          )}
         </div>
       </div>
     </div>

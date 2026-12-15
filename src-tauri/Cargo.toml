@@ -1,6 +1,6 @@
 [package]
 name = "openmi-desktop"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
 description = "Openmi Desktop — Tauri v2 Windows coding studio host linking openmi-core, openmi-client, openmi-checkpoints, and openmi-platform."

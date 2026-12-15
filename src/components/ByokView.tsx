@@ -92,135 +92,146 @@ export const ByokView: React.FC = () => {
   };
 
   return (
-    <div className="h-full overflow-y-auto p-5 space-y-5">
-      <div>
-        <h2 className="text-lg font-bold flex items-center gap-2">
-          <KeyRound className="h-5 w-5 text-[var(--primary)]" /> Bring Your Own Key (BYOK)
-        </h2>
-        <p className="text-xs text-[var(--text-muted)]">
-          Connect any of the 8 OpenAI-compatible presets with live `/models` discovery. BYOK turns
-          use 0.0x Openmi quota.
-        </p>
-      </div>
-
-      {notice && (
-        <div className="rounded-xl border border-[var(--primary)]/40 bg-[var(--primary)]/10 px-4 py-2 text-xs">
-          {notice}
-        </div>
-      )}
-
-      {/* 8 Presets */}
-      <div className="flex flex-wrap gap-2">
-        {BYOK_PRESETS.map((preset) => (
-          <button
-            key={preset.label}
-            type="button"
-            onClick={() => {
-              setName(preset.label);
-              setBaseUrl(preset.baseUrl);
-            }}
-            className={`rounded-lg border px-3 py-1.5 text-xs transition cursor-pointer ${
-              name === preset.label
-                ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)]"
-                : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--primary)]"
-            }`}
-          >
-            {preset.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Add / Probe Form */}
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Provider Name"
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 outline-none"
-          />
-          <input
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://api.openai.com/api/v1"
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono outline-none"
-          />
-          <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="API Key (sk-...)"
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono outline-none"
-          />
+    <div className="h-full overflow-y-auto bg-[var(--bg)] p-6">
+      <div className="mx-auto max-w-4xl space-y-5">
+        <div>
+          <h2 className="text-base font-semibold tracking-tight flex items-center gap-2 text-[var(--text)]">
+            <KeyRound className="h-4 w-4 text-[var(--text-muted)]" /> Bring Your Own Key (BYOK)
+          </h2>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            Connect any of the 8 OpenAI-compatible presets with live{" "}
+            <span className="font-mono text-[var(--text)]">/models</span> discovery. BYOK turns use
+            0.0x Openmi quota.
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={probeModels}
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary)] cursor-pointer"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Probe /models
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={saveProvider}
-            className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" /> Save Provider
-          </button>
-        </div>
-
-        {probedModels.length > 0 && (
-          <div className="max-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2 flex flex-wrap gap-1.5">
-            {probedModels.slice(0, 60).map((m) => {
-              const active = selectedModels.includes(m);
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() =>
-                    setSelectedModels((prev) =>
-                      active ? prev.filter((x) => x !== m) : [...prev, m],
-                    )
-                  }
-                  className={`rounded px-2 py-0.5 font-mono text-[11px] border cursor-pointer ${
-                    active
-                      ? "border-[var(--primary)] bg-[var(--primary)]/20 text-[var(--primary)]"
-                      : "border-[var(--border)] text-[var(--text-muted)]"
-                  }`}
-                >
-                  {m}
-                </button>
-              );
-            })}
+        {notice && (
+          <div className="rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-3.5 py-2 text-xs text-[var(--text)]">
+            {notice}
           </div>
         )}
-      </div>
 
-      {/* Saved Providers */}
-      <div className="space-y-2 text-xs">
-        <h3 className="font-semibold">Configured Providers ({providers.length})</h3>
-        {providers.map((p, idx) => (
-          <div
-            key={p.id || idx}
-            className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
-          >
-            <div>
-              <div className="font-semibold">{p.name}</div>
-              <div className="font-mono text-[11px] text-[var(--text-muted)]">{p.base_url}</div>
-            </div>
+        {/* 8 Presets */}
+        <div className="flex flex-wrap gap-1.5">
+          {BYOK_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => {
+                setName(preset.label);
+                setBaseUrl(preset.baseUrl);
+              }}
+              className={`rounded-md border px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                name === preset.label
+                  ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text)] font-medium"
+                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Add / Probe Form */}
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Provider Name"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            <input
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/api/v1"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder="API Key (sk-...)"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => deleteProvider(p.id)}
-              className="rounded p-1.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+              disabled={busy}
+              onClick={probeModels}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-1.5 font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
             >
-              <Trash2 className="h-4 w-4" />
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Probe /models
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={saveProvider}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> Save Provider
             </button>
           </div>
-        ))}
+
+          {probedModels.length > 0 && (
+            <div className="max-h-40 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--bg)] p-2 flex flex-wrap gap-1.5">
+              {probedModels.slice(0, 60).map((m) => {
+                const active = selectedModels.includes(m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() =>
+                      setSelectedModels((prev) =>
+                        active ? prev.filter((x) => x !== m) : [...prev, m],
+                      )
+                    }
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] border transition cursor-pointer ${
+                      active
+                        ? "border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]"
+                        : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {m}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Saved Providers */}
+        <div className="space-y-2 text-xs">
+          <h3 className="font-medium text-[var(--text-muted)]">
+            Configured Providers ({providers.length})
+          </h3>
+          {providers.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface)]/50 p-6 text-center text-[var(--text-subtle)]">
+              No BYOK providers saved yet.
+            </div>
+          ) : (
+            providers.map((p, idx) => (
+              <div
+                key={p.id || idx}
+                className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+              >
+                <div>
+                  <div className="font-medium text-[var(--text)]">{p.name}</div>
+                  <div className="font-mono text-[11px] text-[var(--text-muted)]">{p.base_url}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => deleteProvider(p.id)}
+                  className="rounded p-1.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );

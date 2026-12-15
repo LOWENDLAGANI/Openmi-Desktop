@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Coins, CreditCard, ExternalLink, Gift, Receipt, Upload, Users } from "lucide-react";
 import { formatPriceFromIdr, formatTokenBalanceM } from "../lib/currency";
 import { ipc } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
+import { SelectPopover } from "./Dropdown";
 
 interface PlanCard {
   id: string;
@@ -31,7 +32,15 @@ export const PlansReceiptsView: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const currencyCodes = Object.keys(exchangeRates).sort();
+  const currencyCodes = useMemo(() => Object.keys(exchangeRates).sort(), [exchangeRates]);
+  const currencyOptions = useMemo(
+    () => currencyCodes.map((c) => ({ value: c, label: c })),
+    [currencyCodes],
+  );
+  const paidPlanOptions = useMemo(
+    () => PLANS.filter((p) => p.idrPrice > 0).map((p) => ({ value: p.id, label: p.name })),
+    [],
+  );
 
   useEffect(() => {
     ipc
@@ -159,192 +168,201 @@ export const PlansReceiptsView: React.FC = () => {
   const totalUnits = (credits?.pass_quota_remaining ?? 0) + (credits?.quota_wallet ?? 0);
 
   return (
-    <div className="h-full overflow-y-auto p-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold flex items-center gap-2">
-            <CreditCard className="h-5 w-5 text-[var(--primary)]" /> Plans, Credits & Receipts
-          </h2>
-          <p className="text-xs text-[var(--text-muted)]">
-            Active plan: <strong className="text-[var(--text)]">{credits?.plan || "free"}</strong> ·
-            Balance: <strong className="text-[var(--primary)]">{formatTokenBalanceM(totalUnits)}</strong> ·
-            Coins: <strong>{credits?.wallet_credit ?? 0}</strong>
-          </p>
+    <div className="h-full overflow-y-auto bg-[var(--bg)] p-6">
+      <div className="mx-auto max-w-5xl space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight flex items-center gap-2 text-[var(--text)]">
+              <CreditCard className="h-4 w-4 text-[var(--text-muted)]" /> Plans, Credits & Receipts
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+              Active plan:{" "}
+              <strong className="font-mono uppercase text-[var(--text)]">
+                {credits?.plan || "free"}
+              </strong>{" "}
+              · Balance:{" "}
+              <strong className="font-mono text-[var(--text)]">
+                {formatTokenBalanceM(totalUnits)}
+              </strong>{" "}
+              · Coins: <strong className="font-mono text-[var(--text)]">{credits?.wallet_credit ?? 0}</strong>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[var(--text-muted)]">Currency:</span>
+            <SelectPopover
+              value={currency}
+              options={currencyOptions}
+              onChange={(c) => updatePrefs({ currency: c })}
+              searchable
+              searchPlaceholder="Search currency..."
+              align="right"
+              menuWidthClassName="w-36"
+              triggerClassName="border border-[var(--border)] bg-[var(--surface)] font-mono text-xs text-[var(--text)] hover:border-[var(--border-strong)]"
+            />
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <label className="text-[var(--text-muted)]">Currency ({currencyCodes.length}):</label>
-          <select
-            value={currency}
-            onChange={(e) => updatePrefs({ currency: e.target.value })}
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 outline-none"
-          >
-            {currencyCodes.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+        {notice && (
+          <div className="rounded-md border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-3.5 py-2 text-xs text-[var(--text)]">
+            {notice}
+          </div>
+        )}
 
-      {notice && (
-        <div className="rounded-xl border border-[var(--primary)]/40 bg-[var(--primary)]/10 px-4 py-2.5 text-xs">
-          {notice}
-        </div>
-      )}
-
-      {/* Plans Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        {PLANS.map((p) => (
-          <div
-            key={p.id}
-            className="flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
-          >
-            <div>
-              <div className="text-sm font-bold">{p.name}</div>
-              <div className="mt-1 text-lg font-extrabold text-[var(--primary)]">
-                {p.idrPrice === 0 ? "Free" : formatPriceFromIdr(p.idrPrice, currency, exchangeRates)}
+        {/* Plans Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3">
+          {PLANS.map((p) => (
+            <div
+              key={p.id}
+              className="flex flex-col justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4"
+            >
+              <div>
+                <div className="text-xs font-semibold text-[var(--text)]">{p.name}</div>
+                <div className="mt-1.5 font-mono text-lg font-bold text-[var(--text)]">
+                  {p.idrPrice === 0 ? "Free" : formatPriceFromIdr(p.idrPrice, currency, exchangeRates)}
+                </div>
+                <div className="mt-1 text-[11px] font-mono text-[var(--accent)]">{p.quotaLabel}</div>
+                <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                  {p.desc}
+                </p>
               </div>
-              <div className="mt-0.5 text-[11px] font-mono text-[var(--accent)]">{p.quotaLabel}</div>
-              <p className="mt-2 text-xs text-[var(--text-muted)]">{p.desc}</p>
+              {p.idrPrice > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => startCheckout(p.id)}
+                  className="mt-4 flex items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+                >
+                  <ExternalLink className="h-3 w-3" /> Checkout
+                </button>
+              )}
             </div>
-            {p.idrPrice > 0 && (
+          ))}
+        </div>
+
+        {/* Coins, Promo Codes, Referrals */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5">
+            <div className="flex items-center gap-1.5 font-medium text-[var(--text)]">
+              <Coins className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Coin Conversion
+            </div>
+            <p className="text-[var(--text-muted)]">Convert earned wallet coins into Openmi quota.</p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleConvertCoins}
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-1.5 font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+            >
+              Convert Coins
+            </button>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5">
+            <div className="flex items-center gap-1.5 font-medium text-[var(--text)]">
+              <Gift className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Promo / Redeem Code
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={promoCode}
+                onChange={(e) => setPromoCode(e.target.value)}
+                placeholder="OPENMI-XXXX"
+                className="flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              />
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => startCheckout(p.id)}
-                className="mt-4 flex items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
+                onClick={handleRedeem}
+                className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
               >
-                <ExternalLink className="h-3.5 w-3.5" /> Checkout (SociaBuzz)
+                Redeem
               </button>
-            )}
+            </div>
           </div>
-        ))}
-      </div>
 
-      {/* Coins, Promo Codes, Referrals */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold">
-            <Coins className="h-4 w-4 text-[var(--primary)]" /> Coin Conversion
-          </div>
-          <p className="text-[var(--text-muted)]">Convert earned wallet coins into Openmi quota.</p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleConvertCoins}
-            className="rounded-lg border border-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary)] hover:bg-[var(--primary)]/10 cursor-pointer"
-          >
-            Convert Coins
-          </button>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold">
-            <Gift className="h-4 w-4 text-[var(--primary)]" /> Promo / Redeem Code
-          </div>
-          <div className="flex gap-2">
-            <input
-              value={promoCode}
-              onChange={(e) => setPromoCode(e.target.value)}
-              placeholder="OPENMI-XXXX"
-              className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 outline-none"
-            />
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleRedeem}
-              className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
-            >
-              Redeem
-            </button>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold">
-            <Users className="h-4 w-4 text-[var(--primary)]" /> Referral Invite Code
-          </div>
-          <div className="flex gap-2">
-            <input
-              value={refCode}
-              onChange={(e) => setRefCode(e.target.value)}
-              placeholder="Friend's referral code"
-              className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 outline-none"
-            />
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleReferral}
-              className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
-            >
-              Apply
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Proof of Payment Upload */}
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-sm">
-          <Receipt className="h-4 w-4 text-[var(--primary)]" /> Upload Proof of Payment (PNG/JPEG/WEBP/PDF ≤ 5 MB)
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-          <input
-            value={proofRef}
-            onChange={(e) => setProofRef(e.target.value)}
-            placeholder="Reference code (e.g. OM-123456)"
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 outline-none"
-          />
-          <select
-            value={proofPlan}
-            onChange={(e) => setProofPlan(e.target.value)}
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 outline-none"
-          >
-            {PLANS.filter((p) => p.idrPrice > 0).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <input
-            type="file"
-            accept="image/png,image/jpeg,image/webp,application/pdf"
-            onChange={(e) => handleProofFile(e.target.files?.[0])}
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
-          />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={submitProof}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-2 font-semibold text-[var(--primary-fg)] cursor-pointer"
-          >
-            <Upload className="h-3.5 w-3.5" /> Submit Receipt
-          </button>
-        </div>
-      </div>
-
-      {/* Payment History */}
-      {payments.length > 0 && (
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-xs">
-          <h3 className="font-semibold mb-2">Recent Payments</h3>
-          <div className="space-y-1.5">
-            {payments.map((p, i) => (
-              <div
-                key={i}
-                className="flex items-center justify-between rounded-lg bg-[var(--bg)] px-3 py-2"
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5">
+            <div className="flex items-center gap-1.5 font-medium text-[var(--text)]">
+              <Users className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Referral Invite Code
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={refCode}
+                onChange={(e) => setRefCode(e.target.value)}
+                placeholder="Friend's referral code"
+                className="flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleReferral}
+                className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
               >
-                <span className="font-mono">{String(p.reference_code ?? p.id ?? i)}</span>
-                <span>{String(p.plan_id ?? p.plan ?? "")}</span>
-                <span className="font-semibold text-[var(--primary)]">
-                  {String(p.status ?? "pending")}
-                </span>
-              </div>
-            ))}
+                Apply
+              </button>
+            </div>
           </div>
         </div>
-      )}
+
+        {/* Proof of Payment Upload */}
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
+          <div className="flex items-center gap-2 font-medium text-[var(--text)]">
+            <Receipt className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Upload Proof of Payment
+            (PNG/JPEG/WEBP/PDF ≤ 5 MB)
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center">
+            <input
+              value={proofRef}
+              onChange={(e) => setProofRef(e.target.value)}
+              placeholder="Reference code (e.g. OM-123456)"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+            />
+            <SelectPopover
+              value={proofPlan}
+              options={paidPlanOptions}
+              onChange={setProofPlan}
+              fullWidth
+              menuWidthClassName="w-full min-w-[200px]"
+              triggerClassName="w-full justify-between border border-[var(--border)] bg-[var(--bg)] py-2 px-3 text-xs text-[var(--text)]"
+            />
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,application/pdf"
+              onChange={(e) => handleProofFile(e.target.files?.[0])}
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-[11px] text-[var(--text-muted)]"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={submitProof}
+              className="flex items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-2 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" /> Submit Receipt
+            </button>
+          </div>
+        </div>
+
+        {/* Payment History */}
+        {payments.length > 0 && (
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 text-xs">
+            <h3 className="font-medium text-[var(--text)] mb-2.5">Recent Payments</h3>
+            <div className="space-y-1.5">
+              {payments.map((p, i) => (
+                <div
+                  key={i}
+                  className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2"
+                >
+                  <span className="font-mono text-[var(--text)]">
+                    {String(p.reference_code ?? p.id ?? i)}
+                  </span>
+                  <span className="text-[var(--text-muted)]">{String(p.plan_id ?? p.plan ?? "")}</span>
+                  <span className="font-mono text-[11px] text-[var(--accent)]">
+                    {String(p.status ?? "pending")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

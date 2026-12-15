@@ -75,15 +75,15 @@ export const McpSkillsView: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)]">
+      <div className="flex h-10 items-center gap-1.5 border-b border-[var(--border)] bg-[var(--surface)] px-4 text-xs">
         <button
           type="button"
           onClick={() => setSubTab("mcp")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
             subTab === "mcp"
-              ? "bg-[var(--primary)] text-[var(--primary-fg)]"
-              : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              ? "bg-[var(--surface-elevated)] text-[var(--text)] border border-[var(--border-strong)]"
+              : "border border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
           }`}
         >
           <Server className="h-3.5 w-3.5" /> MCP Servers
@@ -91,28 +91,30 @@ export const McpSkillsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setSubTab("skills")}
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
             subTab === "skills"
-              ? "bg-[var(--primary)] text-[var(--primary-fg)]"
-              : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              ? "bg-[var(--surface-elevated)] text-[var(--text)] border border-[var(--border-strong)]"
+              : "border border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
           }`}
         >
           <BookOpen className="h-3.5 w-3.5" /> Skills & Instructions
         </button>
-        {notice && <span className="ml-auto text-[var(--primary)]">{notice}</span>}
+        {notice && (
+          <span className="ml-auto font-mono text-[11px] text-[var(--accent)]">{notice}</span>
+        )}
       </div>
 
       {subTab === "mcp" ? (
         <div className="flex flex-1 flex-col p-4 gap-3 min-h-0">
-          <div className="flex items-center justify-between text-xs">
-            <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5">
               <button
                 type="button"
                 onClick={() => setMcpScope("project")}
-                className={`rounded-lg border px-3 py-1 cursor-pointer ${
+                className={`rounded px-2.5 py-1 font-mono text-[11px] transition cursor-pointer ${
                   mcpScope === "project"
-                    ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)]"
-                    : "border-[var(--border)] text-[var(--text-muted)]"
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
                 }`}
               >
                 Project (.openmi/mcp.json)
@@ -120,10 +122,10 @@ export const McpSkillsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setMcpScope("global")}
-                className={`rounded-lg border px-3 py-1 cursor-pointer ${
+                className={`rounded px-2.5 py-1 font-mono text-[11px] transition cursor-pointer ${
                   mcpScope === "global"
-                    ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)]"
-                    : "border-[var(--border)] text-[var(--text-muted)]"
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
                 }`}
               >
                 Global (~/.config/openmi/mcp.json)
@@ -132,12 +134,12 @@ export const McpSkillsView: React.FC = () => {
             <button
               type="button"
               onClick={saveMcp}
-              className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
             >
               <Save className="h-3.5 w-3.5" /> Validate & Save
             </button>
           </div>
-          <p className="text-[11px] font-mono text-[var(--text-muted)]">
+          <p className="text-[11px] font-mono text-[var(--text-subtle)]">
             {mcpScope === "global" ? globalPath : projectPath}
           </p>
           <textarea
@@ -147,7 +149,7 @@ export const McpSkillsView: React.FC = () => {
                 ? setGlobalJson(e.target.value)
                 : setProjectJson(e.target.value)
             }
-            className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-xs outline-none focus:border-[var(--primary)]"
+            className="flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text)] outline-none focus:border-[var(--border-strong)]"
           />
         </div>
       ) : (
@@ -156,7 +158,7 @@ export const McpSkillsView: React.FC = () => {
             <button
               type="button"
               onClick={createSkill}
-              className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-fg)] cursor-pointer"
+              className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" /> New Skill (.md)
             </button>
@@ -165,14 +167,14 @@ export const McpSkillsView: React.FC = () => {
                 key={s.path}
                 type="button"
                 onClick={() => openSkill(s.path)}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs cursor-pointer ${
+                className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs transition cursor-pointer ${
                   activeSkillPath === s.path
-                    ? "bg-[var(--primary)]/20 text-[var(--primary)]"
-                    : "hover:bg-[var(--surface-elevated)]"
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                 }`}
               >
-                <span className="truncate font-mono">{s.name}</span>
-                <span className="text-[10px] text-[var(--text-muted)]">{s.scope}</span>
+                <span className="truncate font-mono text-[11.5px]">{s.name}</span>
+                <span className="text-[10px] text-[var(--text-subtle)]">{s.scope}</span>
               </button>
             ))}
           </div>
@@ -180,11 +182,13 @@ export const McpSkillsView: React.FC = () => {
             {activeSkillPath ? (
               <>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-mono font-semibold">{activeSkillPath}</span>
+                  <span className="font-mono font-medium text-[var(--text)]">
+                    {activeSkillPath}
+                  </span>
                   <button
                     type="button"
                     onClick={saveSkill}
-                    className="flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
                   >
                     <Save className="h-3.5 w-3.5" /> Save
                   </button>
@@ -192,11 +196,11 @@ export const McpSkillsView: React.FC = () => {
                 <textarea
                   value={skillContent}
                   onChange={(e) => setSkillContent(e.target.value)}
-                  className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-xs outline-none focus:border-[var(--primary)]"
+                  className="flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text)] outline-none focus:border-[var(--border-strong)]"
                 />
               </>
             ) : (
-              <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
+              <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-subtle)]">
                 Select OPENMI.md, AGENTS.md, or a `.openmi/skills/*.md` file to edit.
               </div>
             )}

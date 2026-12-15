@@ -1,47 +1,82 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bot,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
+  Circle,
   Clock,
   Copy,
   Eye,
-  History,
+  FileCode2,
   ImagePlus,
   ListChecks,
   Loader2,
   Play,
   Plus,
-  Send,
+  Shield,
   ShieldAlert,
-  Sparkles,
   Square,
   Trash2,
-  Undo2,
   X,
 } from "lucide-react";
 import { DesktopStreamPacket, ipc, ModelInfo } from "../lib/ipc";
 import { isShellLanguage, parseStreamingMarkdown } from "../lib/markdown";
-import { ChatMessage, PermissionMode, ReasoningEffort, ToolRunItem, useAppStore } from "../store/appStore";
+import {
+  ChatMessage,
+  PermissionMode,
+  ReasoningEffort,
+  ToolRunItem,
+  useAppStore,
+} from "../store/appStore";
+import { PopoverOption, SelectPopover } from "./Dropdown";
+import { OpenmiWordmark } from "./OpenmiWordmark";
+import { ReviewPane } from "./ReviewPane";
 
 interface ChatViewProps {
   onRunInTerminal: (command: string) => void;
 }
 
-const EFFORT_OPTIONS: { id: ReasoningEffort; label: string }[] = [
-  { id: "auto", label: "Auto" },
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Med" },
-  { id: "high", label: "High" },
+const EFFORT_OPTIONS: PopoverOption[] = [
+  { value: "auto", label: "Default", description: "Model default reasoning" },
+  { value: "low", label: "Low", description: "Fast responses" },
+  { value: "medium", label: "Medium", description: "Balanced reasoning" },
+  { value: "high", label: "High", description: "Deep multi-step reasoning", accentColor: "var(--accent-amber)" },
 ];
 
-const PERM_OPTIONS: { id: PermissionMode; label: string }[] = [
-  { id: "read_only", label: "Read-Only" },
-  { id: "ask", label: "Ask" },
-  { id: "trusted", label: "Trusted" },
-  { id: "full_access", label: "Full Access" },
+const PERM_OPTIONS: PopoverOption[] = [
+  { value: "read_only", label: "Read-Only", description: "Inspect code only, no edits" },
+  { value: "ask", label: "Ask", description: "Prompt before edits or shell runs" },
+  { value: "trusted", label: "Trusted", description: "Allow safe workspace tools" },
+  { value: "full_access", label: "Full Access", description: "Unrestricted local tools", accentColor: "var(--accent-amber)" },
 ];
+
+function formatDuration(ms: number): string {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m, ${s}s`;
+}
+
+function extractTouchedFiles(tools?: ToolRunItem[]): string[] {
+  if (!tools || tools.length === 0) return [];
+  const files = new Set<string>();
+  for (const t of tools) {
+    const lowerName = t.name.toLowerCase();
+    if (
+      lowerName.includes("write") ||
+      lowerName.includes("edit") ||
+      lowerName.includes("patch") ||
+      lowerName.includes("create") ||
+      lowerName.includes("file")
+    ) {
+      const m = t.summary.match(/([a-zA-Z0-9_./\\-]+\.[a-zA-Z0-9]{1,8})/);
+      if (m?.[1]) files.add(m[1]);
+    }
+  }
+  return Array.from(files);
+}
 
 export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
   const {
@@ -59,6 +94,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     setTodos,
     sessions,
     setSessions,
+    activeSessionId,
+    activeSessionTitle,
+    setActiveSession,
+    sessionsDrawerOpen,
+    setSessionsDrawerOpen,
     pendingApproval,
     setPendingApproval,
     pendingAskUser,
@@ -67,22 +107,29 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     setCheckpoints,
     checkpointDrawerOpen,
     setCheckpointDrawerOpen,
+    reviewPaneWidth,
+    setReviewPaneWidth,
+    setPreviewFilePath,
     updateBalanceFromDoneFrame,
     updatePrefs,
   } = useAppStore();
 
   const [prompt, setPrompt] = useState("");
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [expandedToolOutput, setExpandedToolOutput] = useState<Record<string, boolean>>({});
   const [attachments, setAttachments] = useState<
     { name: string; mimeType: string; dataBase64: string; previewUrl: string }[]
   >([]);
   const [atSuggestions, setAtSuggestions] = useState<string[]>([]);
   const [customAskAnswer, setCustomAskAnswer] = useState("");
   const [nowTick, setNowTick] = useState(Date.now());
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const activeModelObj: ModelInfo | undefined = useMemo(
     () => models.find((m) => m.id === selectedModel),
@@ -90,9 +137,64 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
   );
   const modelSupportsVision = activeModelObj?.supports_vision ?? true;
 
+  const modelOptions: PopoverOption[] = useMemo(() => {
+    if (models.length === 0) {
+      return [{ value: selectedModel, label: selectedModel }];
+    }
+    return models.map((m) => {
+      const badges = [
+        m.ultra_only ? "ULTRA" : m.paid_only ? "PRO" : "",
+        m.is_byok ? "BYOK" : "",
+        m.supports_vision ? "VISION" : "",
+      ].filter(Boolean);
+      return {
+        value: m.id,
+        label: m.display_name || m.label || m.id,
+        description: m.provider_name || m.id,
+        badges,
+      };
+    });
+  }, [models, selectedModel]);
+
+  const modeOptions: PopoverOption[] = useMemo(
+    () => [
+      {
+        value: "build",
+        label: "Build",
+        description: "Edit files & run commands directly",
+        accentColor: "var(--accent)",
+      },
+      {
+        value: "plan",
+        label: "Plan",
+        description: "Design architecture before writing code",
+        accentColor: "var(--accent-amber)",
+      },
+    ],
+    [],
+  );
+
+  // Smart stick-to-bottom scrolling (zero scroll fighting during streaming)
+  const handleStreamScroll = () => {
+    const el = scrollAreaRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < 80;
+  };
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = scrollAreaRef.current;
+    if (!el || !isNearBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
   }, [messages, streaming]);
+
+  // Auto-resize composer textarea cleanly
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(180, Math.max(44, ta.scrollHeight))}px`;
+  }, [prompt, messages.length]);
 
   useEffect(() => {
     if (!streaming) return;
@@ -125,6 +227,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
   const insertAtMention = (relPath: string) => {
     setPrompt((prev) => prev.replace(/(^|\s)@([a-zA-Z0-9_./\\-]*)$/, `$1@${relPath} `));
     setAtSuggestions([]);
+    textareaRef.current?.focus();
   };
 
   const addFilesAsAttachments = async (files: FileList | File[]) => {
@@ -153,6 +256,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     const text = prompt.trim();
     if ((!text && attachments.length === 0) || streaming) return;
 
+    if (messages.length === 0 && text) {
+      const cleanTitle = text.length > 68 ? `${text.slice(0, 65)}...` : text;
+      setActiveSession(activeSessionId, cleanTitle);
+    }
+
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
@@ -179,6 +287,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
       .filter((a) => a.mimeType.startsWith("image/"))
       .map((a) => ({ mime_type: a.mimeType, data_base64: a.dataBase64 }));
 
+    isNearBottomRef.current = true;
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setPrompt("");
     setAttachments([]);
@@ -305,6 +414,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
         ),
       );
     } finally {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantId ? { ...m, finishedAt: Date.now() } : m)),
+      );
       setStreaming(false);
     }
   };
@@ -314,9 +426,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     setMessages([]);
     setTodos([]);
     setCheckpoints({ count: 0, latest_files: [], diff: "" });
+    setActiveSession(null, "New session");
   };
 
-  const handleLoadSession = async (id: string) => {
+  const handleLoadSession = async (id: string, preview: string) => {
     try {
       const saved = await ipc.agentLoadSession(id);
       setMessages(
@@ -325,10 +438,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
           role: m.role === "user" ? "user" : "assistant",
           content: m.content,
           createdAt: saved.updated_at * 1000,
+          finishedAt: saved.updated_at * 1000,
         })),
       );
       updatePrefs({ selectedModel: saved.model });
-      setHistoryOpen(false);
+      setActiveSession(saved.id, preview || "Untitled session");
     } catch {
       // ignore
     }
@@ -350,51 +464,305 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     window.setTimeout(() => setCopiedKey(null), 1500);
   };
 
+  const startSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setDraggingSplit(true);
+    const startX = e.clientX;
+    const startW = reviewPaneWidth;
+    const onMove = (ev: MouseEvent) => {
+      const delta = startX - ev.clientX;
+      setReviewPaneWidth(startW + delta);
+    };
+    const onUp = () => {
+      setDraggingSplit(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Tab" && !e.shiftKey && prompt.trim() === "") {
+      e.preventDefault();
+      setPlanMode(!planMode);
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
+  };
+
+  const renderComposerCard = (variant: "hero" | "docked") => {
+    const modeColor = planMode ? "var(--accent-amber)" : "var(--accent)";
+    const popoverDir = variant === "hero" ? "down" : "up";
+
+    return (
+      <div className="relative w-full">
+        {/* `@file` autocomplete dropdown */}
+        {atSuggestions.length > 0 && (
+          <div className="absolute bottom-full left-0 right-0 mb-1.5 max-h-48 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 shadow-2xl shadow-black/50 z-30">
+            {atSuggestions.map((file) => (
+              <button
+                key={file}
+                type="button"
+                onClick={() => insertAtMention(file)}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
+              >
+                <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                <span className="truncate">@{file}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Hidden file input */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/*,.txt,.md,.json,.ts,.tsx,.rs,.py"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) addFilesAsAttachments(e.target.files);
+            e.target.value = "";
+          }}
+        />
+
+        {/* Composer Card with crisp 2px mode left accent stripe */}
+        <div
+          className="relative rounded-lg border border-[var(--border)] bg-[var(--surface)] transition focus-within:border-[var(--border-strong)]"
+          style={{
+            borderLeftWidth: "2px",
+            borderLeftColor: modeColor,
+          }}
+        >
+          {/* Pending attachments strip */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] px-3 py-2">
+              {attachments.map((a, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+                >
+                  <span className="max-w-[140px] truncate font-mono">{a.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="hover:text-[var(--danger)] cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+              {!modelSupportsVision &&
+                attachments.some((a) => a.mimeType.startsWith("image/")) && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-amber)]">
+                    <Eye className="h-3 w-3" /> Model may not support vision
+                  </span>
+                )}
+            </div>
+          )}
+
+          {/* Textarea */}
+          <textarea
+            ref={textareaRef}
+            rows={variant === "hero" ? 2 : 1}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onPaste={(e) => {
+              if (e.clipboardData.files?.length) {
+                addFilesAsAttachments(e.clipboardData.files);
+              }
+            }}
+            onKeyDown={handleComposerKeyDown}
+            placeholder={
+              variant === "hero"
+                ? 'Ask anything... "Fix broken tests"'
+                : 'Ask anything... "Implement caching for this endpoint"'
+            }
+            className="block w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13.5px] leading-relaxed text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
+          />
+
+          {/* Inline Footer Controls (Zero native <select>!) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {/* Build / Plan Mode Popover */}
+              <SelectPopover
+                value={planMode ? "plan" : "build"}
+                options={modeOptions}
+                onChange={(v) => setPlanMode(v === "plan")}
+                direction={popoverDir}
+                menuWidthClassName="w-68"
+                triggerClassName="hover:bg-[var(--surface-hover)] font-medium"
+                renderTriggerLabel={() => (
+                  <span style={{ color: modeColor }}>{planMode ? "Plan" : "Build"}</span>
+                )}
+                title="Switch agent mode (Tab when prompt is empty)"
+              />
+
+              <span className="text-[var(--text-subtle)] text-[11px] select-none">·</span>
+
+              {/* Searchable Model Picker Popover */}
+              <SelectPopover
+                value={selectedModel}
+                options={modelOptions}
+                onChange={(v) => updatePrefs({ selectedModel: v })}
+                searchable
+                searchPlaceholder="Filter models..."
+                direction={popoverDir}
+                menuWidthClassName="w-80"
+                triggerClassName="text-[var(--text)] hover:bg-[var(--surface-hover)] max-w-[230px]"
+                title="Select AI model"
+              />
+
+              <span className="text-[var(--text-subtle)] text-[11px] select-none">·</span>
+
+              {/* Reasoning Effort Popover */}
+              <SelectPopover
+                value={reasoningEffort}
+                options={EFFORT_OPTIONS}
+                onChange={(v) => updatePrefs({ reasoningEffort: v as ReasoningEffort })}
+                direction={popoverDir}
+                menuWidthClassName="w-52"
+                triggerClassName="text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                renderTriggerLabel={(sel) => (
+                  <span
+                    style={
+                      reasoningEffort === "high"
+                        ? { color: "var(--accent-amber)" }
+                        : undefined
+                    }
+                  >
+                    {sel?.label || "Default"}
+                  </span>
+                )}
+                title="Reasoning effort"
+              />
+
+              {/* Permission Mode Popover */}
+              <SelectPopover
+                value={permissionMode}
+                options={PERM_OPTIONS}
+                onChange={(v) => updatePrefs({ permissionMode: v as PermissionMode })}
+                direction={popoverDir}
+                menuWidthClassName="w-56"
+                triggerClassName="text-[var(--text-subtle)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-muted)]"
+                renderTriggerLabel={(sel) => (
+                  <span className="inline-flex items-center gap-1">
+                    <Shield className="h-3 w-3 opacity-70" />
+                    <span>{sel?.label}</span>
+                  </span>
+                )}
+                title="Tool permission mode"
+              />
+            </div>
+
+            {/* Right Actions: Context ring, Attach image, Send/Stop */}
+            <div className="flex items-center gap-1">
+              <span
+                title={`Context window: ${
+                  activeModelObj?.context_window
+                    ? `${Math.round(activeModelObj.context_window / 1000)}k tokens`
+                    : "default"
+                }`}
+                className="flex h-7 w-7 items-center justify-center text-[var(--text-subtle)]"
+              >
+                <Circle className="h-3.5 w-3.5" />
+              </span>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach image or file (or paste / drag-drop)"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+              </button>
+
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={() => ipc.agentCancelTurn()}
+                  title="Stop generating"
+                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--danger)] text-white hover:opacity-90 transition cursor-pointer"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!prompt.trim() && attachments.length === 0}
+                  onClick={handleSend}
+                  title="Send prompt (Enter)"
+                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
-      className="relative flex h-full w-full overflow-hidden"
+      className="relative flex h-full w-full overflow-hidden bg-[var(--bg)]"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
         if (e.dataTransfer.files?.length) addFilesAsAttachments(e.dataTransfer.files);
       }}
     >
-      {/* Collapsible chat history drawer */}
-      {historyOpen && (
-        <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5">
-            <span className="text-xs font-semibold">Chat History</span>
+      {/* Collapsible Sessions Drawer */}
+      {sessionsDrawerOpen && (
+        <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
+          <div className="flex h-9 items-center justify-between border-b border-[var(--border)] px-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Sessions
+            </span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={handleNewChat}
-                className="rounded p-1 hover:bg-[var(--surface-elevated)] cursor-pointer"
-                title="New Chat"
+                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
+                title="New session"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => setHistoryOpen(false)}
-                className="rounded p-1 hover:bg-[var(--surface-elevated)] cursor-pointer"
+                onClick={() => setSessionsDrawerOpen(false)}
+                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
+                title="Close sidebar"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+
+          <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
             {sessions.length === 0 ? (
-              <p className="p-3 text-xs text-[var(--text-muted)]">No saved sessions yet.</p>
+              <p className="p-3 text-center text-[11px] text-[var(--text-subtle)]">
+                No saved sessions yet
+              </p>
             ) : (
               sessions.map((s) => (
                 <div
                   key={s.id}
-                  className="group flex items-start justify-between gap-2 rounded-lg p-2 hover:bg-[var(--surface-elevated)] cursor-pointer"
-                  onClick={() => handleLoadSession(s.id)}
+                  onClick={() => handleLoadSession(s.id, s.preview)}
+                  className={`group flex items-start justify-between gap-2 rounded-md px-2.5 py-2 cursor-pointer transition ${
+                    activeSessionId === s.id
+                      ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                      : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium">{s.preview}</p>
-                    <p className="truncate text-[10px] text-[var(--text-muted)]">
+                    <p className="truncate text-xs font-medium">{s.preview || "Untitled"}</p>
+                    <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-subtle)]">
                       {s.model} · {s.message_count} msgs
                     </p>
                   </div>
@@ -405,7 +773,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                       await ipc.agentDeleteSession(s.id).catch(() => {});
                       setSessions(sessions.filter((x) => x.id !== s.id));
                     }}
-                    className="opacity-0 group-hover:opacity-100 rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
+                    className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                    title="Delete session"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -416,474 +785,387 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
         </aside>
       )}
 
-      {/* Main chat column */}
-      <div className="flex flex-1 flex-col min-w-0">
-        {/* Controls strip */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setHistoryOpen((v) => !v)}
-            className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
-          >
-            <History className="h-3.5 w-3.5" /> History
-          </button>
-          <button
-            type="button"
-            onClick={handleNewChat}
-            className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" /> New
-          </button>
+      {/* === EMPTY START SCREEN (OpenCode TUI / Start Screen Vibe) === */}
+      {messages.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-10 min-w-0">
+          <div className="w-full max-w-2xl flex flex-col items-center">
+            <OpenmiWordmark size="lg" className="mb-8" />
 
-          {/* Model Picker with PRO / ULTRA / BYOK / VISION badges */}
-          <select
-            value={selectedModel}
-            onChange={(e) => updatePrefs({ selectedModel: e.target.value })}
-            className="max-w-[260px] rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs outline-none focus:border-[var(--primary)]"
-          >
-            {models.length === 0 ? (
-              <option value={selectedModel}>{selectedModel}</option>
-            ) : (
-              models.map((m) => {
-                const badges = [
-                  m.ultra_only ? "ULTRA" : m.paid_only ? "PRO" : "",
-                  m.is_byok ? "BYOK" : "",
-                  m.supports_vision ? "VISION" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
-                return (
-                  <option key={m.id} value={m.id}>
-                    {m.display_name || m.label || m.id}
-                    {badges ? ` [${badges}]` : ""}
-                  </option>
-                );
-              })
-            )}
-          </select>
+            {renderComposerCard("hero")}
 
-          {/* Reasoning Effort */}
-          <select
-            value={reasoningEffort}
-            onChange={(e) => updatePrefs({ reasoningEffort: e.target.value as ReasoningEffort })}
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs outline-none focus:border-[var(--primary)]"
-            title="Reasoning effort"
-          >
-            {EFFORT_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>
-                Effort: {o.label}
-              </option>
-            ))}
-          </select>
-
-          {/* Permission Mode */}
-          <select
-            value={permissionMode}
-            onChange={(e) => updatePrefs({ permissionMode: e.target.value as PermissionMode })}
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs outline-none focus:border-[var(--primary)]"
-            title="Permission mode"
-          >
-            {PERM_OPTIONS.map((o) => (
-              <option key={o.id} value={o.id}>
-                Mode: {o.label}
-              </option>
-            ))}
-          </select>
-
-          {/* Plan Mode */}
-          <button
-            type="button"
-            onClick={() => setPlanMode(!planMode)}
-            className={`rounded-lg border px-2.5 py-1 font-medium transition cursor-pointer ${
-              planMode
-                ? "border-[var(--primary)] bg-[var(--primary)]/20 text-[var(--primary)]"
-                : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
-            }`}
-          >
-            Plan Mode
-          </button>
-
-          {/* Checkpoint Diff / Undo toggle */}
-          <button
-            type="button"
-            onClick={() => setCheckpointDrawerOpen(!checkpointDrawerOpen)}
-            className="ml-auto flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-            Checkpoints ({checkpoints.count})
-          </button>
-        </div>
-
-        {/* Live todo_write strip */}
-        {todos.length > 0 && (
-          <div className="flex items-center gap-2 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-elevated)]/60 px-3 py-1.5 text-xs">
-            <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
-            {todos.map((t) => (
-              <span
-                key={t.id}
-                className={`shrink-0 rounded-full px-2 py-0.5 border ${
-                  t.status === "completed"
-                    ? "border-[var(--success)]/40 bg-[var(--success)]/15 text-[var(--success)] line-through"
-                    : t.status === "in_progress"
-                      ? "border-[var(--primary)] bg-[var(--primary)]/20 text-[var(--primary)]"
-                      : "border-[var(--border)] text-[var(--text-muted)]"
-                }`}
-              >
-                {t.content}
+            {/* Right-aligned subtle keybind hints matching 3077.jpg */}
+            <div className="mt-2.5 flex w-full items-center justify-end gap-4 px-1 text-[11px] text-[var(--text-subtle)] select-none">
+              <span>
+                <span className="font-mono font-medium text-[var(--text-muted)]">tab</span>{" "}
+                {planMode ? "build mode" : "plan mode"}
               </span>
-            ))}
+              <span>
+                <span className="font-mono font-medium text-[var(--text-muted)]">ctrl+k</span>{" "}
+                commands
+              </span>
+              <span>
+                <span className="font-mono font-medium text-[var(--text-muted)]">@</span> files
+              </span>
+            </div>
+
+            {/* Single centered Tip row matching 3077.jpg */}
+            <div className="mt-10 flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-amber)] shrink-0" />
+              <span className="font-medium text-[var(--accent-amber)]">Tip</span>
+              <span>
+                Use <span className="font-mono text-[var(--text)]">@file</span> to ground context, or
+                open <span className="font-mono text-[var(--text)]">Ctrl+K</span> for quick actions
+              </span>
+            </div>
           </div>
-        )}
-
-        {/* Messages scroll area */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-          {messages.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center text-center max-w-lg mx-auto">
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--primary)]/15 text-[var(--primary)]">
-                <Sparkles className="h-7 w-7" />
-              </div>
-              <h2 className="text-lg font-bold">Openmi Desktop Coding Studio</h2>
-              <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">
-                15-tool autonomous agent with sub-agents, checkpoint diff/undo, multi-tab ConPTY
-                terminal, `@file` mentions, and full Openmi Cloud parity. Press{" "}
-                <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10px]">
-                  Ctrl+K
-                </kbd>{" "}
-                for the command palette.
-              </p>
-            </div>
-          ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-              >
-                {msg.role !== "user" && (
-                  <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--primary)]/20 text-[var(--primary)]">
-                    <Bot className="h-4 w-4" />
-                  </div>
-                )}
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${
-                    msg.role === "user"
-                      ? "bg-[var(--primary)] text-[var(--primary-fg)]"
-                      : "border border-[var(--border)] bg-[var(--surface)]"
-                  }`}
-                >
-                  {/* Image attachment previews */}
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="mb-2 flex flex-wrap gap-2">
-                      {msg.attachments.map((att, idx) =>
-                        att.previewUrl ? (
-                          <img
-                            key={idx}
-                            src={att.previewUrl}
-                            alt={att.name}
-                            className="h-20 w-20 rounded-lg object-cover border border-white/20"
-                          />
-                        ) : (
-                          <span
-                            key={idx}
-                            className="rounded bg-black/20 px-2 py-1 text-[11px] font-mono"
-                          >
-                            {att.name}
-                          </span>
-                        ),
-                      )}
-                    </div>
-                  )}
-
-                  {/* Collapsible Thinking Card */}
-                  {msg.thinking && (
-                    <div className="mb-2 rounded-xl border border-[var(--border)] bg-[var(--bg)]/70">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedThinking((prev) => ({
-                            ...prev,
-                            [msg.id]: !prev[msg.id],
-                          }))
-                        }
-                        className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs text-[var(--text-muted)] cursor-pointer"
-                      >
-                        {expandedThinking[msg.id] ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                        Thinking ({msg.thinking.length} chars)
-                      </button>
-                      {expandedThinking[msg.id] && (
-                        <pre className="max-h-56 overflow-auto border-t border-[var(--border)] p-3 text-xs text-[var(--text-muted)] whitespace-pre-wrap font-mono">
-                          {msg.thinking}
-                        </pre>
-                      )}
-                    </div>
-                  )}
-
-                  {/* ToolRunCards with live elapsed/timeout bar & sub-agent logs */}
-                  {msg.tools && msg.tools.length > 0 && (
-                    <div className="mb-2 space-y-1.5">
-                      {msg.tools.map((tool) => {
-                        const elapsedSec = (
-                          ((tool.finishedAt ?? nowTick) - tool.startedAt) /
-                          1000
-                        ).toFixed(1);
-                        const progressPct = Math.min(
-                          100,
-                          (((tool.finishedAt ?? nowTick) - tool.startedAt) / 120_000) * 100,
-                        );
-                        return (
-                          <div
-                            key={tool.id}
-                            className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2.5 text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono font-semibold text-[var(--primary)]">
-                                {tool.name}
-                              </span>
-                              <span className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                                <Clock className="h-3 w-3" /> {elapsedSec}s ·{" "}
-                                {tool.status === "running" ? (
-                                  <Loader2 className="h-3 w-3 animate-spin text-[var(--primary)]" />
-                                ) : tool.status === "done" ? (
-                                  <span className="text-[var(--success)]">done</span>
-                                ) : (
-                                  <span className="text-[var(--danger)]">error</span>
-                                )}
-                              </span>
-                            </div>
-                            {tool.summary && (
-                              <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)] font-mono">
-                                {tool.summary}
-                              </p>
-                            )}
-                            {tool.status === "running" && (
-                              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-elevated)]">
-                                <div
-                                  className="h-full bg-[var(--primary)] transition-all"
-                                  style={{ width: `${Math.max(8, progressPct)}%` }}
-                                />
-                              </div>
-                            )}
-                            {tool.subagentLogs && tool.subagentLogs.length > 0 && (
-                              <div className="mt-1.5 rounded bg-[var(--surface)] p-1.5 font-mono text-[10px] text-[var(--text-muted)] max-h-24 overflow-y-auto">
-                                {tool.subagentLogs.map((log, i) => (
-                                  <div key={i}>{log}</div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Streaming GFM Markdown with Copy & Run in Terminal */}
-                  {msg.role === "user" ? (
-                    <div className="whitespace-pre-wrap">{msg.content}</div>
-                  ) : (
-                    <div className="openmi-md space-y-2">
-                      {parseStreamingMarkdown(msg.content).map((seg, i) =>
-                        seg.type === "html" ? (
-                          <div key={i} dangerouslySetInnerHTML={{ __html: seg.html }} />
-                        ) : (
-                          <div
-                            key={i}
-                            className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]"
-                          >
-                            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1 text-[11px]">
-                              <span className="font-mono text-[var(--text-muted)]">
-                                {seg.language}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                {isShellLanguage(seg.language) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onRunInTerminal(seg.code)}
-                                    className="flex items-center gap-1 rounded bg-[var(--primary)]/20 px-2 py-0.5 text-[var(--primary)] hover:bg-[var(--primary)]/30 cursor-pointer"
-                                  >
-                                    <Play className="h-3 w-3" /> Run in Terminal
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => copyCode(seg.code, `${msg.id}-${i}`)}
-                                  className="flex items-center gap-1 rounded px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-                                >
-                                  {copiedKey === `${msg.id}-${i}` ? (
-                                    <>
-                                      <Check className="h-3 w-3 text-[var(--success)]" /> Copied
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="h-3 w-3" /> Copy
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-                            </div>
-                            <pre className="overflow-x-auto p-3 text-xs font-mono leading-relaxed">
-                              <code>{seg.code}</code>
-                            </pre>
-                          </div>
-                        ),
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-          <div ref={bottomRef} />
         </div>
-
-        {/* Composer */}
-        <div className="relative border-t border-[var(--border)] bg-[var(--surface)] p-3">
-          {/* @file autocomplete dropdown */}
-          {atSuggestions.length > 0 && (
-            <div className="absolute bottom-full left-3 right-3 mb-1 max-h-48 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-1 shadow-xl z-20">
-              {atSuggestions.map((file) => (
-                <button
-                  key={file}
-                  type="button"
-                  onClick={() => insertAtMention(file)}
-                  className="block w-full rounded-lg px-2.5 py-1.5 text-left font-mono text-xs hover:bg-[var(--primary)]/20 cursor-pointer"
-                >
-                  @{file}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Pending attachments strip */}
-          {attachments.length > 0 && (
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              {attachments.map((a, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs"
-                >
-                  <span className="max-w-[140px] truncate">{a.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+      ) : (
+        /* === ACTIVE SPLIT WORKSPACE (OpenCode Desktop 3082.jpg) === */
+        <>
+          {/* Left Column: Conversation Stream + Docked Composer */}
+          <div className="flex flex-1 flex-col min-w-[340px]">
+            {/* Live todo_write progress strip */}
+            {todos.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface)] px-4 py-1.5 text-[11px]">
+                <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                {todos.map((t) => (
+                  <span
+                    key={t.id}
+                    className={`shrink-0 rounded px-2 py-0.5 border ${
+                      t.status === "completed"
+                        ? "border-[var(--success)]/30 bg-[var(--success)]/10 text-[var(--success)] line-through"
+                        : t.status === "in_progress"
+                          ? "border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]"
+                          : "border-[var(--border)] text-[var(--text-muted)]"
+                    }`}
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-              {!modelSupportsVision && attachments.some((a) => a.mimeType.startsWith("image/")) && (
-                <span className="flex items-center gap-1 text-[11px] text-[var(--warning)]">
-                  <Eye className="h-3.5 w-3.5" /> Selected model may not support vision
-                </span>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-end gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept="image/*,.txt,.md,.json,.ts,.tsx,.rs,.py"
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files?.length) addFilesAsAttachments(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--primary)] hover:text-[var(--text)] cursor-pointer"
-              title="Attach image or file (or paste / drag-drop)"
-            >
-              <ImagePlus className="h-4 w-4" />
-            </button>
-
-            <textarea
-              rows={2}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onPaste={(e) => {
-                if (e.clipboardData.files?.length) {
-                  addFilesAsAttachments(e.clipboardData.files);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSend();
-                }
-              }}
-              placeholder="Ask Openmi to edit files, run commands, or explain code... (use @file to mention files)"
-              className="flex-1 resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--primary)]"
-            />
-
-            {streaming ? (
-              <button
-                type="button"
-                onClick={() => ipc.agentCancelTurn()}
-                className="flex h-10 items-center gap-1.5 rounded-xl bg-[var(--danger)] px-4 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
-              >
-                <Square className="h-3.5 w-3.5" /> Stop
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleSend}
-                className="flex h-10 items-center gap-1.5 rounded-xl bg-[var(--primary)] px-4 text-xs font-semibold text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
-              >
-                <Send className="h-3.5 w-3.5" /> Send
-              </button>
+                    {t.content}
+                  </span>
+                ))}
+              </div>
             )}
-          </div>
-        </div>
-      </div>
 
-      {/* Checkpoint Diff / Undo Drawer */}
-      {checkpointDrawerOpen && (
-        <aside className="flex w-96 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)]">
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2.5">
-            <span className="text-xs font-semibold">Checkpoint Diff & Undo</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={checkpoints.count === 0}
-                onClick={handleUndoCheckpoint}
-                className="flex items-center gap-1 rounded-lg bg-[var(--warning)]/20 px-2.5 py-1 text-xs font-medium text-[var(--warning)] disabled:opacity-40 cursor-pointer"
-              >
-                <Undo2 className="h-3.5 w-3.5" /> Undo Last
-              </button>
-              <button
-                type="button"
-                onClick={() => setCheckpointDrawerOpen(false)}
-                className="rounded p-1 hover:bg-[var(--surface-elevated)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+            {/* Document-Style Stream (No purple chat bubbles or bot avatars) */}
+            <div
+              ref={scrollAreaRef}
+              onScroll={handleStreamScroll}
+              className="flex-1 overflow-y-auto px-5 py-5"
+            >
+              <div className="mx-auto max-w-3xl space-y-6">
+                {/* Session Heading */}
+                <h2 className="text-[15px] font-semibold tracking-tight text-[var(--text)]">
+                  {activeSessionTitle}
+                </h2>
+
+                {messages.map((msg, msgIdx) => {
+                  const isLastMessage = msgIdx === messages.length - 1;
+                  const isRunningTurn = streaming && isLastMessage && msg.role === "assistant";
+
+                  if (msg.role === "user") {
+                    return (
+                      <div
+                        key={msg.id}
+                        className="rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--text)]"
+                      >
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="mb-2 flex flex-wrap gap-2">
+                            {msg.attachments.map((att, idx) =>
+                              att.previewUrl ? (
+                                <img
+                                  key={idx}
+                                  src={att.previewUrl}
+                                  alt={att.name}
+                                  className="h-16 w-16 rounded border border-[var(--border)] object-cover"
+                                />
+                              ) : (
+                                <span
+                                  key={idx}
+                                  className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]"
+                                >
+                                  {att.name}
+                                </span>
+                              ),
+                            )}
+                          </div>
+                        )}
+                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                      </div>
+                    );
+                  }
+
+                  const hasSteps = Boolean(msg.thinking || (msg.tools && msg.tools.length > 0));
+                  const stepCount = (msg.tools?.length || 0) + (msg.thinking ? 1 : 0);
+                  const turnElapsedMs =
+                    (msg.finishedAt ?? (isRunningTurn ? nowTick : msg.createdAt)) - msg.createdAt;
+                  const stepsOpen = expandedSteps[msg.id] ?? isRunningTurn;
+                  const touchedFiles = extractTouchedFiles(msg.tools);
+
+                  return (
+                    <div key={msg.id} className="space-y-3">
+                      {/* Collapsible "Show steps · Xm, Xs" bar matching 3082.jpg */}
+                      {hasSteps && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSteps((prev) => ({
+                                ...prev,
+                                [msg.id]: !stepsOpen,
+                              }))
+                            }
+                            className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-xs text-[var(--text-muted)] hover:text-[var(--text)] transition cursor-pointer"
+                          >
+                            {isRunningTurn ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                            ) : stepsOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+                            )}
+                            <span>
+                              {isRunningTurn
+                                ? `Working · ${stepCount} step${stepCount === 1 ? "" : "s"}`
+                                : stepsOpen
+                                  ? "Hide steps"
+                                  : "Show steps"}
+                            </span>
+                            <span className="text-[var(--text-subtle)]">·</span>
+                            <span className="font-mono text-[11px] text-[var(--text-subtle)]">
+                              {formatDuration(turnElapsedMs)}
+                            </span>
+                          </button>
+
+                          {stepsOpen && (
+                            <div className="mt-2 ml-1.5 space-y-2 border-l border-[var(--border)] pl-3.5">
+                              {/* Thinking block */}
+                              {msg.thinking && (
+                                <div className="rounded-md border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                                  <div className="mb-1 text-[10.5px] font-mono uppercase tracking-wider text-[var(--text-subtle)]">
+                                    Reasoning
+                                  </div>
+                                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                                    {msg.thinking}
+                                  </pre>
+                                </div>
+                              )}
+
+                              {/* Tool calls */}
+                              {msg.tools?.map((tool) => {
+                                const elapsedSec = (
+                                  ((tool.finishedAt ?? nowTick) - tool.startedAt) /
+                                  1000
+                                ).toFixed(1);
+                                const progressPct = Math.min(
+                                  100,
+                                  (((tool.finishedAt ?? nowTick) - tool.startedAt) / 120_000) * 100,
+                                );
+                                const outOpen = expandedToolOutput[tool.id] ?? false;
+
+                                return (
+                                  <div
+                                    key={tool.id}
+                                    className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          tool.output &&
+                                          setExpandedToolOutput((prev) => ({
+                                            ...prev,
+                                            [tool.id]: !outOpen,
+                                          }))
+                                        }
+                                        className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                                      >
+                                        <span
+                                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                            tool.status === "running"
+                                              ? "bg-[var(--accent)] animate-pulse"
+                                              : tool.status === "done"
+                                                ? "bg-[var(--success)]"
+                                                : "bg-[var(--danger)]"
+                                          }`}
+                                        />
+                                        <span className="font-mono font-medium text-[var(--text)]">
+                                          {tool.name}
+                                        </span>
+                                        {tool.summary && (
+                                          <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                                            {tool.summary}
+                                          </span>
+                                        )}
+                                      </button>
+                                      <span className="inline-flex items-center gap-1 shrink-0 font-mono text-[10.5px] text-[var(--text-subtle)]">
+                                        <Clock className="h-3 w-3" /> {elapsedSec}s
+                                      </span>
+                                    </div>
+
+                                    {tool.status === "running" && (
+                                      <div className="mt-1.5 h-0.5 w-full overflow-hidden rounded-full bg-[var(--border)]">
+                                        <div
+                                          className="h-full bg-[var(--accent)] transition-all"
+                                          style={{ width: `${Math.max(10, progressPct)}%` }}
+                                        />
+                                      </div>
+                                    )}
+
+                                    {outOpen && tool.output && (
+                                      <pre className="mt-2 max-h-40 overflow-auto rounded border border-[var(--border)] bg-[var(--bg)] p-2 font-mono text-[10.5px] text-[var(--text-muted)] whitespace-pre-wrap">
+                                        {tool.output}
+                                      </pre>
+                                    )}
+
+                                    {tool.subagentLogs && tool.subagentLogs.length > 0 && (
+                                      <div className="mt-1.5 max-h-24 overflow-y-auto rounded border border-[var(--border)] bg-[var(--bg)] p-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                        {tool.subagentLogs.map((log, i) => (
+                                          <div key={i}>{log}</div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Unboxed Response Prose */}
+                      {(msg.content || isRunningTurn) && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-medium text-[var(--text-subtle)]">
+                            Response
+                          </div>
+
+                          {msg.content ? (
+                            <div className="openmi-md space-y-2.5">
+                              {parseStreamingMarkdown(msg.content).map((seg, i) =>
+                                seg.type === "html" ? (
+                                  <div
+                                    key={i}
+                                    dangerouslySetInnerHTML={{ __html: seg.html }}
+                                  />
+                                ) : (
+                                  <div
+                                    key={i}
+                                    className="overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface)]"
+                                  >
+                                    <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px]">
+                                      <span className="font-mono text-[var(--text-muted)]">
+                                        {seg.language || "text"}
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        {isShellLanguage(seg.language) && (
+                                          <button
+                                            type="button"
+                                            onClick={() => onRunInTerminal(seg.code)}
+                                            className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-[var(--text)] hover:border-[var(--border-strong)] cursor-pointer"
+                                          >
+                                            <Play className="h-2.5 w-2.5" /> Run
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => copyCode(seg.code, `${msg.id}-${i}`)}
+                                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                                        >
+                                          {copiedKey === `${msg.id}-${i}` ? (
+                                            <>
+                                              <Check className="h-3 w-3 text-[var(--success)]" /> Copied
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Copy className="h-3 w-3" /> Copy
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <pre className="overflow-x-auto p-3 text-[12px] font-mono leading-relaxed text-[var(--text)]">
+                                      <code>{seg.code}</code>
+                                    </pre>
+                                  </div>
+                                ),
+                              )}
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                              <span>Thinking...</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Clickable file rows matching 3082.jpg */}
+                      {touchedFiles.length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          {touchedFiles.map((filePath) => (
+                            <button
+                              key={filePath}
+                              type="button"
+                              onClick={() => {
+                                setCheckpointDrawerOpen(true);
+                                setPreviewFilePath(filePath);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-left hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                <span className="truncate font-mono text-xs text-[var(--text)]">
+                                  {filePath}
+                                </span>
+                              </div>
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bottom Docked Composer */}
+            <div className="shrink-0 bg-[var(--bg)] px-4 pb-3 pt-2">
+              <div className="mx-auto max-w-3xl">{renderComposerCard("docked")}</div>
             </div>
           </div>
-          <pre className="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[var(--text-muted)] whitespace-pre-wrap">
-            {checkpoints.diff || "No file changes recorded yet."}
-          </pre>
-        </aside>
+
+          {/* Resizable Right Review / Session Changes Split Pane */}
+          {checkpointDrawerOpen && (
+            <>
+              <div
+                className="split-handle-x"
+                data-dragging={draggingSplit ? "true" : "false"}
+                onMouseDown={startSplitResize}
+              />
+              <aside
+                className="shrink-0 overflow-hidden"
+                style={{ width: `${reviewPaneWidth}px` }}
+              >
+                <ReviewPane onUndoCheckpoint={handleUndoCheckpoint} />
+              </aside>
+            </>
+          )}
+        </>
       )}
 
       {/* Interactive Approval Modal */}
       {pendingApproval && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--warning)]/50 bg-[var(--surface)] p-5 shadow-2xl">
-            <div className="flex items-center gap-2 text-[var(--warning)] mb-2">
-              <ShieldAlert className="h-5 w-5" />
-              <h3 className="font-bold text-sm">Tool Approval Required</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-md rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-5 shadow-2xl">
+            <div className="flex items-center gap-2 text-[var(--accent-amber)] mb-2">
+              <ShieldAlert className="h-4 w-4" />
+              <h3 className="font-semibold text-sm">Tool Approval Required</h3>
             </div>
-            <p className="text-xs text-[var(--text-muted)] mb-2">
-              Openmi wants to run <span className="font-mono text-[var(--text)]">{pendingApproval.tool_name}</span>:
+            <p className="text-xs text-[var(--text-muted)] mb-2.5">
+              Openmi wants to run{" "}
+              <span className="font-mono text-[var(--text)]">{pendingApproval.tool_name}</span>:
             </p>
-            <pre className="mb-4 max-h-40 overflow-auto rounded-lg bg-[var(--bg)] p-3 font-mono text-xs whitespace-pre-wrap">
+            <pre className="mb-4 max-h-40 overflow-auto rounded-md border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[11.5px] whitespace-pre-wrap text-[var(--text)]">
               {pendingApproval.summary}
             </pre>
             <div className="flex justify-end gap-2 text-xs">
@@ -893,7 +1175,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                   ipc.agentRespondApproval(pendingApproval.call_id, "deny");
                   setPendingApproval(null);
                 }}
-                className="rounded-lg border border-[var(--border)] px-3 py-1.5 hover:bg-[var(--surface-elevated)] cursor-pointer"
+                className="rounded-md border border-[var(--border)] px-3 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
               >
                 Deny
               </button>
@@ -903,7 +1185,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                   ipc.agentRespondApproval(pendingApproval.call_id, "approve_always");
                   setPendingApproval(null);
                 }}
-                className="rounded-lg border border-[var(--primary)] px-3 py-1.5 text-[var(--primary)] cursor-pointer"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer"
               >
                 Approve Always
               </button>
@@ -913,7 +1195,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                   ipc.agentRespondApproval(pendingApproval.call_id, "approve");
                   setPendingApproval(null);
                 }}
-                className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+                className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
               >
                 Approve Once
               </button>
@@ -924,10 +1206,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
 
       {/* Interactive ask_user Modal */}
       {pendingAskUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--primary)]/50 bg-[var(--surface)] p-5 shadow-2xl">
-            <h3 className="font-bold text-sm mb-2">Openmi asks:</h3>
-            <p className="text-xs text-[var(--text)] mb-3">{pendingAskUser.question}</p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-md rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-5 shadow-2xl">
+            <h3 className="font-semibold text-sm mb-2 text-[var(--text)]">Openmi asks</h3>
+            <p className="text-xs text-[var(--text-muted)] mb-3.5 leading-relaxed">
+              {pendingAskUser.question}
+            </p>
             {pendingAskUser.options.length > 0 && (
               <div className="mb-3 space-y-1.5">
                 {pendingAskUser.options.map((opt) => (
@@ -939,7 +1223,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                       setPendingAskUser(null);
                       setCustomAskAnswer("");
                     }}
-                    className="block w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-left text-xs hover:border-[var(--primary)] cursor-pointer"
+                    className="block w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-left text-xs text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-elevated)] transition cursor-pointer"
                   >
                     {opt}
                   </button>
@@ -952,7 +1236,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                   value={customAskAnswer}
                   onChange={(e) => setCustomAskAnswer(e.target.value)}
                   placeholder="Type a custom answer..."
-                  className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                  className="flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
                 />
                 <button
                   type="button"
@@ -964,7 +1248,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                     setPendingAskUser(null);
                     setCustomAskAnswer("");
                   }}
-                  className="rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-fg)] cursor-pointer"
+                  className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
                 >
                   Submit
                 </button>

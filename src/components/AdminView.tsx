@@ -19,7 +19,6 @@ export const AdminView: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [output, setOutput] = useState<string>("");
 
-  // Quick action states
   const [notifyTitle, setNotifyTitle] = useState("");
   const [notifyBody, setNotifyBody] = useState("");
   const [minDesktopVersion, setMinDesktopVersion] = useState("1.0.0");
@@ -45,14 +44,15 @@ export const AdminView: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden p-5 space-y-4 text-xs">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg)] p-6 space-y-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold flex items-center gap-2">
-            <Shield className="h-5 w-5 text-[var(--primary)]" /> Admin Panel (Openmi Cloud)
+          <h2 className="text-base font-semibold tracking-tight flex items-center gap-2 text-[var(--text)]">
+            <Shield className="h-4 w-4 text-[var(--text-muted)]" /> Admin Panel (Openmi Cloud)
           </h2>
-          <p className="text-[var(--text-muted)]">
-            Unlocked via 10 logo clicks · Connected to `mobile-admin` Edge Function
+          <p className="mt-0.5 text-[var(--text-muted)]">
+            Unlocked via 10 logo clicks · Connected to{" "}
+            <span className="font-mono text-[var(--text)]">mobile-admin</span> Edge Function
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -61,13 +61,13 @@ export const AdminView: React.FC = () => {
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             placeholder="Admin passphrase (optional)"
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 outline-none"
+            className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
           />
           <button
             type="button"
             disabled={busy}
             onClick={() => callAdmin("overview")}
-            className="flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Sync
           </button>
@@ -75,16 +75,16 @@ export const AdminView: React.FC = () => {
       </div>
 
       {/* 6 Admin Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-[var(--border)] pb-2">
+      <div className="flex flex-wrap gap-1 border-b border-[var(--border)] pb-2.5">
         {ADMIN_TABS.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`rounded-lg px-3 py-1.5 font-medium cursor-pointer ${
+            className={`rounded-md border px-3 py-1.5 font-medium transition cursor-pointer ${
               tab === t.id
-                ? "bg-[var(--primary)] text-[var(--primary-fg)]"
-                : "bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text)]"
+                : "border-transparent text-[var(--text-muted)] hover:bg-[var(--surface)] hover:text-[var(--text)]"
             }`}
           >
             {t.label}
@@ -93,20 +93,20 @@ export const AdminView: React.FC = () => {
       </div>
 
       {/* Per-tab controls */}
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
         {tab === "dashboard" && (
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => callAdmin("overview")}
-              className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+              className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
             >
               Load Live Metrics
             </button>
             <button
               type="button"
               onClick={() => callAdmin("list_payments")}
-              className="rounded-lg border border-[var(--border)] px-3 py-1.5 cursor-pointer"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-1.5 text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer"
             >
               Pending Payments
             </button>
@@ -116,7 +116,7 @@ export const AdminView: React.FC = () => {
           <button
             type="button"
             onClick={() => callAdmin("list_users")}
-            className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] cursor-pointer"
           >
             Load Users
           </button>
@@ -127,20 +127,20 @@ export const AdminView: React.FC = () => {
               value={notifyTitle}
               onChange={(e) => setNotifyTitle(e.target.value)}
               placeholder="Announcement Title"
-              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 outline-none"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
             />
             <input
               value={notifyBody}
               onChange={(e) => setNotifyBody(e.target.value)}
               placeholder="Message body..."
-              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 outline-none"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
             />
             <button
               type="button"
               onClick={() =>
                 callAdmin("broadcast_notification", { title: notifyTitle, body: notifyBody })
               }
-              className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+              className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] cursor-pointer"
             >
               Send Broadcast
             </button>
@@ -150,7 +150,7 @@ export const AdminView: React.FC = () => {
           <button
             type="button"
             onClick={() => callAdmin("list_plans")}
-            className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] cursor-pointer"
           >
             Load Plans & Promo Codes
           </button>
@@ -159,7 +159,7 @@ export const AdminView: React.FC = () => {
           <button
             type="button"
             onClick={() => callAdmin("list_models")}
-            className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] cursor-pointer"
           >
             Load AI Models & Weights
           </button>
@@ -170,13 +170,14 @@ export const AdminView: React.FC = () => {
               value={minDesktopVersion}
               onChange={(e) => setMinDesktopVersion(e.target.value)}
               placeholder="Min Desktop Version (e.g. 1.0.0)"
-              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono outline-none"
+              className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[var(--text)] outline-none focus:border-[var(--border-strong)]"
             />
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 text-[var(--text)]">
               <input
                 type="checkbox"
                 checked={desktopForceUpdate}
                 onChange={(e) => setDesktopForceUpdate(e.target.checked)}
+                className="accent-[var(--accent)]"
               />
               Force Desktop Update
             </label>
@@ -188,7 +189,7 @@ export const AdminView: React.FC = () => {
                   desktop_force_update: desktopForceUpdate,
                 })
               }
-              className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+              className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] cursor-pointer"
             >
               Save Desktop Gate
             </button>
@@ -196,7 +197,7 @@ export const AdminView: React.FC = () => {
         )}
       </div>
 
-      <pre className="flex-1 overflow-auto rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-4 font-mono text-[11px] text-[var(--text-muted)]">
+      <pre className="flex-1 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 font-mono text-[11px] leading-relaxed text-[var(--text-muted)]">
         {output || "Select a tab and run an admin action to inspect live Openmi Cloud data."}
       </pre>
     </div>

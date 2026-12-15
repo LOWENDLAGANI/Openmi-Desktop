@@ -7,6 +7,7 @@ import {
 } from "../theme";
 import { convertFromIdr, formatPriceFromIdr, formatTokenBalanceM } from "../currency";
 import { isShellLanguage, parseStreamingMarkdown } from "../markdown";
+import { buildSplitRows, parseUnifiedDiff } from "../diffParser";
 import { useAppStore } from "../../store/appStore";
 
 describe("OKLCH theme engine", () => {
@@ -53,6 +54,34 @@ describe("Streaming GFM Markdown parser", () => {
     expect(segs[2]).toEqual({ type: "code", language: "ts", code: "const x = 1;", closed: false });
     expect(isShellLanguage("powershell")).toBe(true);
     expect(isShellLanguage("rust")).toBe(false);
+  });
+});
+
+describe("Unified & Split diff parser", () => {
+  it("parses file headers, +/- line counts, and aligns split rows", () => {
+    const raw = [
+      "diff --git a/src/App.tsx b/src/App.tsx",
+      "--- a/src/App.tsx",
+      "+++ b/src/App.tsx",
+      "@@ -10,3 +10,4 @@ export const App = () => {",
+      " const a = 1;",
+      "-const color = 'purple';",
+      "+const color = 'obsidian';",
+      "+const border = '#242424';",
+    ].join("\n");
+    const files = parseUnifiedDiff(raw);
+    expect(files).toHaveLength(1);
+    expect(files[0].path).toBe("src/App.tsx");
+    expect(files[0].additions).toBe(2);
+    expect(files[0].deletions).toBe(1);
+    expect(files[0].hunks).toHaveLength(1);
+    const split = buildSplitRows(files[0].hunks[0].lines);
+    expect(split).toHaveLength(3);
+    expect(split[0].left?.type).toBe("context");
+    expect(split[1].left?.type).toBe("del");
+    expect(split[1].right?.type).toBe("add");
+    expect(split[2].left).toBeUndefined();
+    expect(split[2].right?.text).toBe("const border = '#242424';");
   });
 });
 

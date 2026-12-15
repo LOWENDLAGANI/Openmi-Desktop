@@ -31,26 +31,26 @@ export const BindAccountModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onClick={() => setBindAccountOpen(false)}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl text-xs"
+        className="w-full max-w-sm rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-5 shadow-2xl text-xs"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <Link2 className="h-4 w-4 text-[var(--primary)]" /> Bind Email & Password
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+            <Link2 className="h-4 w-4 text-[var(--text-muted)]" /> Bind Email & Password
           </div>
           <button
             type="button"
             onClick={() => setBindAccountOpen(false)}
-            className="rounded p-1 hover:bg-[var(--surface-elevated)] cursor-pointer"
+            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <p className="mb-3 text-[var(--text-muted)]">
+        <p className="mb-3.5 text-[var(--text-muted)] leading-relaxed">
           Link an email and password to your Openmi Cloud account so you can sign in on any device.
         </p>
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -60,7 +60,7 @@ export const BindAccountModal: React.FC = () => {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 outline-none"
+            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
           />
           <input
             type="password"
@@ -69,13 +69,13 @@ export const BindAccountModal: React.FC = () => {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="New password (min 6 chars)"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 outline-none"
+            className="w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
           />
-          {msg && <p className="text-[var(--primary)]">{msg}</p>}
+          {msg && <p className="text-[var(--accent)]">{msg}</p>}
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded-lg bg-[var(--primary)] py-2 font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="w-full rounded-md bg-[var(--primary)] py-2 font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer disabled:opacity-50"
           >
             {busy ? "Binding..." : "Bind Account"}
           </button>

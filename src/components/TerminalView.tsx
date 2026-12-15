@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Minus, Plus, Terminal as TermIcon, X } from "lucide-react";
 import { ipc, isTauriRuntime } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
+import { SelectPopover } from "./Dropdown";
 
 interface TerminalViewProps {
   compact?: boolean;
@@ -64,6 +65,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
     };
   }, [markTerminalExited]);
 
+  const shellOptions = useMemo(
+    () =>
+      detectedShells.length > 0
+        ? detectedShells.map((s) => ({ value: s.id, label: s.label }))
+        : [{ value: "default", label: "Default Shell" }],
+    [detectedShells],
+  );
+
   const spawnTab = async (shellOverride?: string) => {
     const shellId = shellOverride || selectedShell || detectedShells[0]?.id;
     const shellLabel =
@@ -86,12 +95,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
     if (!entry) {
       const term = new Terminal({
         fontSize: terminalFontSize,
-        fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+        fontFamily: '"JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", Consolas, monospace',
         cursorBlink: true,
         theme: {
-          background: "#0b0b10",
-          foreground: "#e7e4f0",
-          cursor: "#8083ff",
+          background: "#0d0d0d",
+          foreground: "#ededed",
+          cursor: "#60a5fa",
+          selectionBackground: "#263850",
         },
       });
       const fit = new FitAddon();
@@ -151,22 +161,22 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
   };
 
   return (
-    <div className="flex h-full w-full flex-col bg-[#0b0b10]">
-      {/* Tab bar + shell selector + font zoom */}
-      <div className="flex items-center gap-1.5 border-b border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs">
+    <div className="flex h-full w-full flex-col bg-[#0d0d0d]">
+      {/* Slim Terminal Tab Bar */}
+      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--border)] bg-[var(--surface)] px-2 text-xs">
         <div className="flex flex-1 items-center gap-1 overflow-x-auto">
           {terminalTabs.map((tab) => (
             <div
               key={tab.id}
               onClick={() => setActiveTerminalTabId(tab.id)}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 cursor-pointer border ${
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 cursor-pointer border transition ${
                 activeTerminalTabId === tab.id
-                  ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--text)]"
-                  : "border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-elevated)]"
+                  ? "border-[var(--border-strong)] bg-[var(--bg)] text-[var(--text)]"
+                  : "border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
               }`}
             >
-              <TermIcon className="h-3 w-3" />
-              <span className="truncate max-w-[120px]">
+              <TermIcon className="h-3 w-3 opacity-70" />
+              <span className="truncate max-w-[120px] font-mono text-[11px]">
                 {tab.label}
                 {tab.exited ? " (exited)" : ""}
               </span>
@@ -176,7 +186,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
                   e.stopPropagation();
                   closeTab(tab.id);
                 }}
-                className="rounded p-0.5 hover:text-[var(--danger)]"
+                className="rounded p-0.5 text-[var(--text-subtle)] hover:text-[var(--danger)] cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -184,40 +194,40 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
           ))}
         </div>
 
-        <select
-          value={selectedShell}
-          onChange={(e) => setSelectedShell(e.target.value)}
-          className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs outline-none"
-        >
-          {detectedShells.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+        <SelectPopover
+          value={selectedShell || shellOptions[0]?.value || "default"}
+          options={shellOptions}
+          onChange={setSelectedShell}
+          direction={compact ? "up" : "down"}
+          align="right"
+          menuWidthClassName="w-44"
+          triggerClassName="border border-[var(--border)] bg-[var(--bg)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text)]"
+        />
 
         <button
           type="button"
           onClick={() => spawnTab()}
-          className="flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1 font-medium text-[var(--primary-fg)] cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
         >
-          <Plus className="h-3.5 w-3.5" /> New Tab
+          <Plus className="h-3 w-3" /> New
         </button>
 
-        <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+        <div className="flex items-center rounded-md border border-[var(--border)] bg-[var(--bg)]">
           <button
             type="button"
             onClick={() => updatePrefs({ terminalFontSize: Math.max(10, terminalFontSize - 1) })}
-            className="p-1 hover:text-[var(--primary)] cursor-pointer"
+            className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
             title="Zoom out"
           >
             <Minus className="h-3 w-3" />
           </button>
-          <span className="px-1.5 text-[10px] font-mono">{terminalFontSize}px</span>
+          <span className="px-1.5 text-[10px] font-mono text-[var(--text-muted)]">
+            {terminalFontSize}px
+          </span>
           <button
             type="button"
             onClick={() => updatePrefs({ terminalFontSize: Math.min(22, terminalFontSize + 1) })}
-            className="p-1 hover:text-[var(--primary)] cursor-pointer"
+            className="p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
             title="Zoom in"
           >
             <Plus className="h-3 w-3" />
@@ -228,7 +238,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
           <button
             type="button"
             onClick={onCloseDock}
-            className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
             title="Hide terminal dock"
           >
             <X className="h-3.5 w-3.5" />
@@ -236,15 +246,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({ compact, onCloseDock
         )}
       </div>
 
-      {/* Terminal viewport */}
+      {/* Terminal Viewport */}
       {terminalTabs.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
-          <TermIcon className="h-6 w-6 opacity-60" />
-          <p>No active terminal tabs.</p>
+        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-muted)]">
+          <TermIcon className="h-5 w-5 text-[var(--text-subtle)]" />
+          <p className="text-[var(--text-subtle)]">No active terminal sessions</p>
           <button
             type="button"
             onClick={() => spawnTab()}
-            className="rounded-lg bg-[var(--primary)] px-3 py-1.5 font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
           >
             Launch {detectedShells[0]?.label || "Terminal"}
           </button>

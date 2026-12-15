@@ -50,6 +50,7 @@ export interface ChatMessage {
   tools?: ToolRunItem[];
   attachments?: { name: string; mimeType: string; previewUrl?: string }[];
   createdAt: number;
+  finishedAt?: number;
 }
 
 export interface TerminalTab {
@@ -104,12 +105,13 @@ interface PersistedPrefs {
   terminalFontSize: number;
 }
 
-const PREFS_KEY = "openmi_desktop_prefs_v1";
+const PREFS_KEY = "openmi_desktop_prefs_v2";
+const LEGACY_PREFS_KEY = "openmi_desktop_prefs_v1";
 
 function loadPrefs(): PersistedPrefs {
   const defaults: PersistedPrefs = {
     themeMode: "dark",
-    paletteId: "openmi",
+    paletteId: "mono",
     customPalettes: [],
     fontId: "inter",
     uiScale: 1,
@@ -123,8 +125,22 @@ function loadPrefs(): PersistedPrefs {
   if (typeof localStorage === "undefined") return defaults;
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    if (raw) {
+      return { ...defaults, ...JSON.parse(raw) };
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_PREFS_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      // Migrate functional prefs while moving old default "openmi" to the crisp Obsidian ("mono") default
+      const migrated: PersistedPrefs = {
+        ...defaults,
+        ...legacy,
+        paletteId: legacy.paletteId === "openmi" || !legacy.paletteId ? "mono" : legacy.paletteId,
+      };
+      localStorage.setItem(PREFS_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+    return defaults;
   } catch {
     return defaults;
   }
@@ -143,8 +159,11 @@ interface AppStoreState extends PersistedPrefs {
   // Navigation & shell
   activeTab: NavTab;
   terminalDockOpen: boolean;
+  terminalDockHeight: number;
   commandPaletteOpen: boolean;
   checkpointDrawerOpen: boolean;
+  reviewPaneWidth: number;
+  sessionsDrawerOpen: boolean;
   bindAccountOpen: boolean;
   adminUnlocked: boolean;
   logoClickCount: number;
@@ -157,8 +176,11 @@ interface AppStoreState extends PersistedPrefs {
 
   // Workspace & agent
   workspace: WorkspaceInfo | null;
+  mcpServerCount: number;
   models: ModelInfo[];
   sessions: SessionSummary[];
+  activeSessionId: string | null;
+  activeSessionTitle: string;
   messages: ChatMessage[];
   todos: TodoItem[];
   planMode: boolean;
@@ -166,6 +188,7 @@ interface AppStoreState extends PersistedPrefs {
   pendingApproval: PendingApproval | null;
   pendingAskUser: PendingAskUser | null;
   checkpoints: CheckpointSummary;
+  previewFilePath: string | null;
 
   // Terminal
   detectedShells: DetectedShell[];
@@ -178,8 +201,11 @@ interface AppStoreState extends PersistedPrefs {
   // Actions
   setActiveTab: (tab: NavTab) => void;
   setTerminalDockOpen: (open: boolean) => void;
+  setTerminalDockHeight: (height: number) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setCheckpointDrawerOpen: (open: boolean) => void;
+  setReviewPaneWidth: (width: number) => void;
+  setSessionsDrawerOpen: (open: boolean) => void;
   setBindAccountOpen: (open: boolean) => void;
   registerLogoClick: () => boolean;
   setAuth: (auth: AuthSessionView | null) => void;
@@ -188,8 +214,10 @@ interface AppStoreState extends PersistedPrefs {
   updateBalanceFromDoneFrame: (remainingUnits: number) => void;
   setExchangeRates: (rates: Record<string, number>) => void;
   setWorkspace: (ws: WorkspaceInfo | null) => void;
+  setMcpServerCount: (count: number) => void;
   setModels: (models: ModelInfo[]) => void;
   setSessions: (sessions: SessionSummary[]) => void;
+  setActiveSession: (id: string | null, title?: string) => void;
   setMessages: (msgs: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => void;
   setTodos: (todos: TodoItem[]) => void;
   setPlanMode: (enabled: boolean) => void;
@@ -197,6 +225,7 @@ interface AppStoreState extends PersistedPrefs {
   setPendingApproval: (req: PendingApproval | null) => void;
   setPendingAskUser: (req: PendingAskUser | null) => void;
   setCheckpoints: (cp: CheckpointSummary) => void;
+  setPreviewFilePath: (path: string | null) => void;
   setDetectedShells: (shells: DetectedShell[]) => void;
   addTerminalTab: (tab: TerminalTab) => void;
   removeTerminalTab: (id: string) => void;
@@ -222,8 +251,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   ...initialPrefs,
   activeTab: "chat",
   terminalDockOpen: false,
+  terminalDockHeight: 240,
   commandPaletteOpen: false,
-  checkpointDrawerOpen: false,
+  checkpointDrawerOpen: true,
+  reviewPaneWidth: 460,
+  sessionsDrawerOpen: false,
   bindAccountOpen: false,
   adminUnlocked: false,
   logoClickCount: 0,
@@ -234,8 +266,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   exchangeRates: FALLBACK_IDR_RATES,
 
   workspace: null,
+  mcpServerCount: 0,
   models: [],
   sessions: [],
+  activeSessionId: null,
+  activeSessionTitle: "New session",
   messages: [],
   todos: [],
   planMode: false,
@@ -243,6 +278,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   pendingApproval: null,
   pendingAskUser: null,
   checkpoints: { count: 0, latest_files: [], diff: "" },
+  previewFilePath: null,
 
   detectedShells: [],
   terminalTabs: [],
@@ -252,8 +288,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setTerminalDockOpen: (terminalDockOpen) => set({ terminalDockOpen }),
+  setTerminalDockHeight: (terminalDockHeight) =>
+    set({ terminalDockHeight: Math.min(520, Math.max(150, terminalDockHeight)) }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setCheckpointDrawerOpen: (checkpointDrawerOpen) => set({ checkpointDrawerOpen }),
+  setReviewPaneWidth: (reviewPaneWidth) =>
+    set({ reviewPaneWidth: Math.min(760, Math.max(300, reviewPaneWidth)) }),
+  setSessionsDrawerOpen: (sessionsDrawerOpen) => set({ sessionsDrawerOpen }),
   setBindAccountOpen: (bindAccountOpen) => set({ bindAccountOpen }),
 
   registerLogoClick: () => {
@@ -292,8 +333,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }),
   setExchangeRates: (exchangeRates) => set({ exchangeRates }),
   setWorkspace: (workspace) => set({ workspace }),
+  setMcpServerCount: (mcpServerCount) => set({ mcpServerCount }),
   setModels: (models) => set({ models }),
   setSessions: (sessions) => set({ sessions }),
+  setActiveSession: (activeSessionId, title) =>
+    set((state) => ({
+      activeSessionId,
+      activeSessionTitle: title ?? (activeSessionId ? state.activeSessionTitle : "New session"),
+    })),
   setMessages: (updater) =>
     set((state) => ({
       messages: typeof updater === "function" ? updater(state.messages) : updater,
@@ -304,6 +351,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setPendingApproval: (pendingApproval) => set({ pendingApproval }),
   setPendingAskUser: (pendingAskUser) => set({ pendingAskUser }),
   setCheckpoints: (checkpoints) => set({ checkpoints }),
+  setPreviewFilePath: (previewFilePath) => set({ previewFilePath }),
   setDetectedShells: (detectedShells) => set({ detectedShells }),
   addTerminalTab: (tab) =>
     set((state) => ({
@@ -361,7 +409,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   deleteCustomPalette: (id) => {
     const next = get().customPalettes.filter((p) => p.id !== id);
-    const active = get().paletteId === id ? "openmi" : get().paletteId;
+    const active = get().paletteId === id ? "mono" : get().paletteId;
     get().updatePrefs({ customPalettes: next, paletteId: active });
   },
 }));

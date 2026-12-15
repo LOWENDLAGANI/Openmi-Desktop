@@ -1,18 +1,23 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import {
   Bell,
+  ChevronDown,
   Command,
   CreditCard,
   FolderTree,
   KeyRound,
   MessageSquare,
   PanelBottom,
+  PanelLeft,
+  PanelRight,
+  Plus,
   Server,
   Settings,
   Shield,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import { ipc, isTauriRuntime } from "./lib/ipc";
 import { formatTokenBalanceM } from "./lib/currency";
@@ -29,8 +34,9 @@ import { SettingsView } from "./components/SettingsView";
 import { AdminView } from "./components/AdminView";
 import { CommandPalette } from "./components/CommandPalette";
 import { BindAccountModal } from "./components/BindAccountModal";
+import { OpenmiGlyph } from "./components/OpenmiWordmark";
 
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 
 function isVersionBelow(current: string, minimum: string): boolean {
   const a = current.split(".").map((n) => parseInt(n, 10) || 0);
@@ -42,6 +48,19 @@ function isVersionBelow(current: string, minimum: string): boolean {
   return false;
 }
 
+function countMcpServers(jsonText: string): number {
+  try {
+    const parsed = JSON.parse(jsonText);
+    const map = parsed?.mcpServers || parsed?.servers || parsed;
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      return Object.keys(map).length;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return 0;
+}
+
 export const App: React.FC = () => {
   const {
     auth,
@@ -50,6 +69,12 @@ export const App: React.FC = () => {
     setActiveTab,
     terminalDockOpen,
     setTerminalDockOpen,
+    terminalDockHeight,
+    setTerminalDockHeight,
+    checkpointDrawerOpen,
+    setCheckpointDrawerOpen,
+    sessionsDrawerOpen,
+    setSessionsDrawerOpen,
     setCommandPaletteOpen,
     adminUnlocked,
     registerLogoClick,
@@ -59,9 +84,18 @@ export const App: React.FC = () => {
     setCredits,
     workspace,
     setWorkspace,
+    mcpServerCount,
+    setMcpServerCount,
     setModels,
+    sessions,
     setSessions,
+    activeSessionId,
+    activeSessionTitle,
+    setActiveSession,
+    setMessages,
+    setTodos,
     setCheckpoints,
+    updatePrefs,
     notifications,
     setNotifications,
     activeTerminalTabId,
@@ -70,6 +104,28 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const lastNotifIdRef = useRef<string | null>(null);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
+  const [draggingDock, setDraggingDock] = useState(false);
+
+  // Close session dropdown on outside click / Escape
+  useEffect(() => {
+    if (!sessionMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
+        setSessionMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSessionMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [sessionMenuOpen]);
 
   // Initial session + runtime config bootstrap
   useEffect(() => {
@@ -81,6 +137,47 @@ export const App: React.FC = () => {
         api_base_url: "https://umjlmqeghfrfpduhkits.supabase.co",
         expires_at: 0,
       });
+      setWorkspace({
+        root: "C:\\Projects\\openmi-desktop",
+        name: "openmi-desktop",
+        trusted: true,
+        has_openmi_md: true,
+        has_agents_md: true,
+      });
+      setCredits({
+        plan: "pro",
+        quota_wallet: 4_820_000,
+        pass_quota_remaining: 10_000_000,
+        pass_quota_total: 15_000_000,
+        wallet_credit: 250,
+        is_paid: true,
+      });
+      setModels([
+        {
+          id: "anthropic/claude-opus-4.5",
+          label: "Claude Opus 4.5",
+          display_name: "Claude Opus 4.5",
+          context_window: 200000,
+          credit_cost: 5,
+          token_multiplier: 1,
+          paid_only: true,
+          ultra_only: true,
+          is_byok: false,
+          supports_vision: true,
+        },
+        {
+          id: "openai/gpt-4o-mini",
+          label: "GPT-4o Mini",
+          display_name: "GPT-4o Mini",
+          context_window: 128000,
+          credit_cost: 1,
+          token_multiplier: 1,
+          paid_only: false,
+          ultra_only: false,
+          is_byok: false,
+          supports_vision: true,
+        },
+      ]);
       return;
     }
 
@@ -91,6 +188,8 @@ export const App: React.FC = () => {
       if (ev.payload === "new_chat") {
         ipc.agentNewChat().catch(() => {});
         useAppStore.getState().setMessages([]);
+        useAppStore.getState().setTodos([]);
+        useAppStore.getState().setActiveSession(null, "New session");
         setActiveTab("chat");
       } else if (ev.payload === "terminal") {
         setActiveTab("terminal");
@@ -105,9 +204,9 @@ export const App: React.FC = () => {
       unlistenTray.then((f) => f());
       unlistenDeepLink.then((f) => f());
     };
-  }, [setAuth, setRuntimeConfig, setActiveTab]);
+  }, [setAuth, setRuntimeConfig, setActiveTab, setWorkspace, setCredits, setModels]);
 
-  // Load workspace, models, credits, sessions, and poll notifications every 60s when signed in
+  // Load workspace, models, credits, MCP count, sessions, and poll notifications every 60s when signed in
   useEffect(() => {
     if (!auth?.signed_in || !isTauriRuntime()) return;
 
@@ -115,6 +214,13 @@ export const App: React.FC = () => {
     ipc.agentListModels().then(setModels).catch(() => {});
     ipc.agentListSessions(30).then(setSessions).catch(() => {});
     ipc.checkpointStatus().then(setCheckpoints).catch(() => {});
+    ipc
+      .mcpGetConfig()
+      .then((cfg) => {
+        const total = countMcpServers(cfg.global_json) + countMcpServers(cfg.project_json);
+        setMcpServerCount(total);
+      })
+      .catch(() => {});
     ipc
       .cloudFunctionCall<CreditBalance>("credits", "GET")
       .then(setCredits)
@@ -148,7 +254,16 @@ export const App: React.FC = () => {
     pollNotifications();
     const timer = window.setInterval(pollNotifications, 60_000);
     return () => window.clearInterval(timer);
-  }, [auth?.signed_in, setWorkspace, setModels, setSessions, setCheckpoints, setCredits, setNotifications]);
+  }, [
+    auth?.signed_in,
+    setWorkspace,
+    setModels,
+    setSessions,
+    setCheckpoints,
+    setMcpServerCount,
+    setCredits,
+    setNotifications,
+  ]);
 
   // "Run in Terminal" handler from ChatView Markdown code blocks
   const handleRunInTerminal = async (command: string) => {
@@ -168,6 +283,54 @@ export const App: React.FC = () => {
     await ipc.terminalWrite(targetId, payload).catch(() => {});
   };
 
+  const handleStartNewSession = async () => {
+    await ipc.agentNewChat().catch(() => {});
+    setMessages([]);
+    setTodos([]);
+    setCheckpoints({ count: 0, latest_files: [], diff: "" });
+    setActiveSession(null, "New session");
+    setActiveTab("chat");
+    setSessionMenuOpen(false);
+  };
+
+  const handleQuickLoadSession = async (id: string, preview: string) => {
+    try {
+      const saved = await ipc.agentLoadSession(id);
+      setMessages(
+        saved.messages.map((m, idx) => ({
+          id: `${saved.id}-${idx}`,
+          role: m.role === "user" ? "user" : "assistant",
+          content: m.content,
+          createdAt: saved.updated_at * 1000,
+        })),
+      );
+      updatePrefs({ selectedModel: saved.model });
+      setActiveSession(saved.id, preview || "Untitled session");
+      setActiveTab("chat");
+      setSessionMenuOpen(false);
+    } catch {
+      // ignore
+    }
+  };
+
+  const startDockResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setDraggingDock(true);
+    const startY = e.clientY;
+    const startH = terminalDockHeight;
+    const onMove = (ev: MouseEvent) => {
+      const delta = startY - ev.clientY;
+      setTerminalDockHeight(startH + delta);
+    };
+    const onUp = () => {
+      setDraggingDock(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   // Mandatory desktop update gate
   if (
     runtimeConfig?.desktop_force_update &&
@@ -175,16 +338,16 @@ export const App: React.FC = () => {
   ) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--bg)] p-6">
-        <div className="max-w-md rounded-2xl border border-[var(--warning)]/50 bg-[var(--surface)] p-6 text-center space-y-3">
-          <h1 className="text-lg font-bold">Update Required</h1>
-          <p className="text-xs text-[var(--text-muted)]">
+        <div className="max-w-md rounded-lg border border-[var(--warning)]/40 bg-[var(--surface)] p-6 text-center space-y-3">
+          <h1 className="text-base font-semibold">Update Required</h1>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
             Openmi Desktop v{APP_VERSION} is below the minimum required version v
-            {runtimeConfig.min_desktop_version}. Please download the latest release to continue.
+            {runtimeConfig.min_desktop_version}. Download the latest release to continue.
           </p>
           <button
             type="button"
             onClick={() => ipc.cloudOpenExternal("https://www.openmi.space/download")}
-            className="rounded-xl bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-fg)] cursor-pointer"
+            className="rounded-md bg-[var(--primary)] px-4 py-2 text-xs font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
           >
             Download Latest Release
           </button>
@@ -200,124 +363,291 @@ export const App: React.FC = () => {
   const unreadCount = notifications.filter((n) => !n.read).length;
   const totalBalanceUnits = (credits?.pass_quota_remaining ?? 0) + (credits?.quota_wallet ?? 0);
 
-  const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "chat", label: "Chat Studio", icon: <MessageSquare className="h-4 w-4" /> },
-    { id: "explorer", label: "Explorer", icon: <FolderTree className="h-4 w-4" /> },
-    { id: "terminal", label: "Terminal", icon: <Terminal className="h-4 w-4" /> },
-    { id: "mcp", label: "MCP & Skills", icon: <Server className="h-4 w-4" /> },
-    { id: "plans", label: "Plans & Receipts", icon: <CreditCard className="h-4 w-4" /> },
-    { id: "byok", label: "BYOK Keys", icon: <KeyRound className="h-4 w-4" /> },
+  const primaryRailItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
+    { id: "chat", label: "Workspace Chat", icon: <MessageSquare className="h-[18px] w-[18px]" /> },
+    { id: "explorer", label: "File Explorer", icon: <FolderTree className="h-[18px] w-[18px]" /> },
+    { id: "terminal", label: "Terminal", icon: <Terminal className="h-[18px] w-[18px]" /> },
+  ];
+
+  const utilityRailItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: "mcp", label: "MCP & Skills", icon: <Server className="h-[17px] w-[17px]" /> },
+    { id: "byok", label: "BYOK Keys", icon: <KeyRound className="h-[17px] w-[17px]" /> },
+    { id: "plans", label: "Plans & Receipts", icon: <CreditCard className="h-[17px] w-[17px]" /> },
     {
       id: "notifications",
       label: "Inbox",
-      icon: <Bell className="h-4 w-4" />,
+      icon: <Bell className="h-[17px] w-[17px]" />,
       badge: unreadCount > 0 ? unreadCount : undefined,
     },
-    { id: "settings", label: "Settings", icon: <Settings className="h-4 w-4" /> },
+    { id: "settings", label: "Settings", icon: <Settings className="h-[17px] w-[17px]" /> },
     ...(adminUnlocked
-      ? [{ id: "admin" as NavTab, label: "Admin", icon: <Shield className="h-4 w-4" /> }]
+      ? [{ id: "admin" as NavTab, label: "Admin Panel", icon: <Shield className="h-[17px] w-[17px]" /> }]
       : []),
   ];
 
+  const tabTitles: Record<NavTab, string> = {
+    chat: activeSessionTitle || "New session",
+    explorer: `Explorer · ${workspace?.name || "Workspace"}`,
+    terminal: "Terminal",
+    mcp: "MCP & Skills",
+    plans: "Plans & Receipts",
+    byok: "BYOK Providers",
+    notifications: "Inbox",
+    settings: "Settings",
+    admin: "Admin Panel",
+  };
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)]">
-      {/* Left Navigation Rail */}
-      <aside className="flex w-52 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
-        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-3">
+    <div className="flex h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-none">
+      {/* Ultra-slim 48px Left Icon Rail */}
+      <aside className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border)] bg-[var(--surface)] py-2">
+        <div className="flex flex-col items-center gap-1.5 w-full">
+          {/* Geometric Openmi logo button (10-click admin unlock preserved) */}
           <button
             type="button"
             onClick={() => registerLogoClick()}
-            className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--primary)] text-[var(--primary-fg)] font-extrabold text-sm select-none cursor-pointer"
-            title="Openmi Desktop"
+            className="mb-1 flex h-8 w-8 items-center justify-center rounded-md text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+            title={`Openmi Desktop v${APP_VERSION}`}
           >
-            O
+            <OpenmiGlyph className="h-[18px] w-[18px]" />
           </button>
-          <div className="min-w-0">
-            <div className="truncate text-xs font-bold">Openmi Desktop</div>
-            <div className="truncate text-[10px] text-[var(--text-muted)]">
-              {workspace?.name || "Workspace"}
-            </div>
-          </div>
+
+          <div className="h-px w-6 bg-[var(--border)] mb-0.5" />
+
+          {primaryRailItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                title={item.label}
+                className={`relative flex h-9 w-9 items-center justify-center rounded-md transition cursor-pointer ${
+                  active
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                {active && (
+                  <span className="absolute -left-1.5 top-2 bottom-2 w-0.5 rounded-r bg-[var(--text)]" />
+                )}
+                {item.icon}
+              </button>
+            );
+          })}
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-2 space-y-0.5 text-xs">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2 font-medium transition cursor-pointer ${
-                activeTab === item.id
-                  ? "bg-[var(--primary)]/18 text-[var(--primary)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
+        {/* Bottom utility icons */}
+        <div className="flex flex-col items-center gap-1 w-full">
+          <div className="h-px w-6 bg-[var(--border)] mb-1" />
+          {utilityRailItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                title={item.label}
+                className={`relative flex h-8 w-9 items-center justify-center rounded-md transition cursor-pointer ${
+                  active
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                {active && (
+                  <span className="absolute -left-1.5 top-1.5 bottom-1.5 w-0.5 rounded-r bg-[var(--text)]" />
+                )}
                 {item.icon}
-                {item.label}
-              </span>
-              {item.badge !== undefined && (
-                <span className="rounded-full bg-[var(--danger)] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-
-        {/* Live 3-decimal M Token Balance card */}
-        <div className="border-t border-[var(--border)] p-3 text-xs">
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2.5">
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-              <span>Balance</span>
-              <span className="uppercase font-semibold text-[var(--primary)]">
-                {credits?.plan || "free"}
-              </span>
-            </div>
-            <div className="mt-0.5 font-mono text-sm font-bold">
-              {formatTokenBalanceM(totalBalanceUnits)}
-            </div>
-          </div>
+                {item.badge !== undefined && (
+                  <span className="absolute top-1 right-1.5 h-2 w-2 rounded-full bg-[var(--danger)] ring-2 ring-[var(--surface)]" />
+                )}
+              </button>
+            );
+          })}
         </div>
       </aside>
 
-      {/* Main Content + Optional Split Terminal Dock */}
+      {/* Main Column: Slim OpenCode Top Bar + Active View + Resizable Terminal Dock */}
       <div className="flex flex-1 flex-col min-w-0">
-        {/* Compact Top Bar */}
-        <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-mono text-[11px] text-[var(--text-muted)] truncate">
-              {workspace?.root || ""}
-            </span>
+        {/* Ultra-slim 40px OpenCode Header */}
+        <header className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 text-xs">
+          {/* Left: Sessions drawer toggle + Session/Workspace title selector */}
+          <div className="flex items-center gap-1.5 min-w-0">
+            {activeTab === "chat" && (
+              <button
+                type="button"
+                onClick={() => setSessionsDrawerOpen(!sessionsDrawerOpen)}
+                title="Toggle sessions sidebar"
+                className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+                  sessionsDrawerOpen
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {activeTab === "chat" ? (
+              <div ref={sessionMenuRef} className="relative min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSessionMenuOpen((v) => !v)}
+                  className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer max-w-[360px]"
+                >
+                  <span className="truncate">{tabTitles.chat}</span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                </button>
+
+                {sessionMenuOpen && (
+                  <div className="absolute left-0 top-full mt-1.5 z-50 w-80 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-2xl shadow-black/50">
+                    <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
+                      <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                        {workspace?.name || "Workspace"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleStartNewSession}
+                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text)] bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--border-strong)] cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" /> New
+                      </button>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto p-1">
+                      {sessions.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-[11px] text-[var(--text-subtle)]">
+                          No saved sessions yet
+                        </div>
+                      ) : (
+                        sessions.map((s) => (
+                          <div
+                            key={s.id}
+                            onClick={() => handleQuickLoadSession(s.id, s.preview)}
+                            className={`group flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 cursor-pointer ${
+                              activeSessionId === s.id
+                                ? "bg-[var(--surface-hover)] text-[var(--text)]"
+                                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs">{s.preview || "Untitled"}</div>
+                              <div className="truncate font-mono text-[10px] text-[var(--text-subtle)]">
+                                {s.model} · {s.message_count} msgs
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                await ipc.agentDeleteSession(s.id).catch(() => {});
+                                setSessions(sessions.filter((x) => x.id !== s.id));
+                              }}
+                              className="opacity-0 group-hover:opacity-100 rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                              title="Delete session"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    {workspace?.root && (
+                      <div className="border-t border-[var(--border)] px-3 py-1.5 font-mono text-[10px] text-[var(--text-subtle)] truncate">
+                        {workspace.root}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0 px-1">
+                <span className="text-xs font-medium text-[var(--text)] truncate">
+                  {tabTitles[activeTab]}
+                </span>
+                {workspace?.root && (
+                  <span className="hidden md:inline font-mono text-[11px] text-[var(--text-subtle)] truncate max-w-[300px]">
+                    {workspace.root}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-2">
+
+          {/* Right: OpenCode-style status indicators & panel toggle buttons */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Cloud / Balance status pill */}
             <button
               type="button"
-              onClick={() => setCommandPaletteOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--primary)] cursor-pointer"
+              onClick={() => setActiveTab("plans")}
+              title={`Openmi Cloud (${credits?.plan || "free"}) · Click for Plans & Credits`}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-mono text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
             >
-              <Command className="h-3 w-3" /> Command Palette
-              <kbd className="rounded bg-[var(--surface-elevated)] px-1 font-mono text-[10px]">
-                Ctrl+K
-              </kbd>
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+              <span>{formatTokenBalanceM(totalBalanceUnits)}</span>
             </button>
+
+            {/* MCP status pill */}
+            <button
+              type="button"
+              onClick={() => setActiveTab("mcp")}
+              title="MCP servers configured"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-mono text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  mcpServerCount > 0 ? "bg-[var(--success)]" : "bg-[var(--text-subtle)]"
+                }`}
+              />
+              <span>{mcpServerCount} MCP</span>
+            </button>
+
+            <div className="h-3.5 w-px bg-[var(--border)]" />
+
+            {/* Toggle Review Split Pane (in Chat view) */}
+            {activeTab === "chat" && (
+              <button
+                type="button"
+                onClick={() => setCheckpointDrawerOpen(!checkpointDrawerOpen)}
+                title="Toggle Review & Session Changes pane"
+                className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+                  checkpointDrawerOpen
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                <PanelRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {/* Toggle Bottom Terminal Dock */}
             <button
               type="button"
               onClick={() => setTerminalDockOpen(!terminalDockOpen)}
-              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
-                terminalDockOpen
-                  ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)]"
-                  : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
-              }`}
               title="Toggle Split Terminal Dock"
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+                terminalDockOpen
+                  ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              }`}
             >
-              <PanelBottom className="h-3.5 w-3.5" /> Dock
+              <PanelBottom className="h-3.5 w-3.5" />
+            </button>
+
+            {/* Command Palette trigger */}
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              title="Command Palette (Ctrl+K)"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 text-[11px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition cursor-pointer"
+            >
+              <Command className="h-3 w-3" />
+              <span className="font-mono text-[10px]">Ctrl+K</span>
             </button>
           </div>
         </header>
 
         {/* Active View */}
-        <main className="flex-1 min-h-0 overflow-hidden">
+        <main className="flex-1 min-h-0 overflow-hidden select-text">
           {activeTab === "chat" && <ChatView onRunInTerminal={handleRunInTerminal} />}
           {activeTab === "explorer" && <ExplorerView />}
           {activeTab === "terminal" && <TerminalView />}
@@ -329,11 +659,21 @@ export const App: React.FC = () => {
           {activeTab === "admin" && adminUnlocked && <AdminView />}
         </main>
 
-        {/* Split Terminal Dock */}
+        {/* Resizable Split Terminal Dock */}
         {terminalDockOpen && activeTab !== "terminal" && (
-          <div className="h-64 shrink-0 border-t border-[var(--border)]">
-            <TerminalView compact onCloseDock={() => setTerminalDockOpen(false)} />
-          </div>
+          <>
+            <div
+              className="split-handle-y"
+              data-dragging={draggingDock ? "true" : "false"}
+              onMouseDown={startDockResize}
+            />
+            <div
+              className="shrink-0 overflow-hidden"
+              style={{ height: `${terminalDockHeight}px` }}
+            >
+              <TerminalView compact onCloseDock={() => setTerminalDockOpen(false)} />
+            </div>
+          </>
         )}
       </div>
 

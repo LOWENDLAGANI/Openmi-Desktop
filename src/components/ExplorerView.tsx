@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { DirEntryItem, ipc } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
+import { SelectPopover } from "./Dropdown";
 
 function languageExtensionFor(path: string) {
   const lower = path.toLowerCase();
@@ -170,13 +171,13 @@ export const ExplorerView: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)]">
       {/* Trust banner */}
       {workspace && !workspace.trusted && (
-        <div className="flex items-center justify-between border-b border-[var(--warning)]/40 bg-[var(--warning)]/15 px-4 py-2 text-xs">
-          <span>
-            This workspace (<strong>{workspace.name}</strong>) is untrusted. Project hooks and
-            auto-allow rules are disabled.
+        <div className="flex items-center justify-between border-b border-[var(--accent-amber)]/35 bg-[var(--accent-amber)]/10 px-4 py-2 text-xs">
+          <span className="text-[var(--text)]">
+            Workspace <strong className="font-mono">{workspace.name}</strong> is untrusted. Project
+            hooks and auto-allow rules are disabled.
           </span>
           <button
             type="button"
@@ -184,45 +185,47 @@ export const ExplorerView: React.FC = () => {
               await ipc.workspaceTrustCurrent();
               setWorkspace({ ...workspace, trusted: true });
             }}
-            className="flex items-center gap-1 rounded-lg bg-[var(--warning)] px-3 py-1 font-semibold text-black cursor-pointer"
+            className="flex items-center gap-1 rounded-md bg-[var(--accent-amber)] px-2.5 py-1 text-[11px] font-semibold text-black cursor-pointer"
           >
             <ShieldCheck className="h-3.5 w-3.5" /> Trust Workspace
           </button>
         </div>
       )}
 
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs">
+      {/* Flat Action Toolbar */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs">
         <button
           type="button"
           onClick={handleSwitchFolder}
-          className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
         >
-          <FolderOpen className="h-3.5 w-3.5" /> Switch Project
+          <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Switch Project
         </button>
         <button
           type="button"
           onClick={() => ipc.workspaceRevealInExplorer(openFile || relDir || undefined)}
-          className="rounded-lg border border-[var(--border)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
+          className="rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition cursor-pointer"
         >
           Reveal in Explorer
         </button>
         <button
           type="button"
           onClick={handleBackupZip}
-          className="flex items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition cursor-pointer"
         >
           <Archive className="h-3.5 w-3.5" /> ZIP Backup
         </button>
         <button
           type="button"
           onClick={handleRestoreZip}
-          className="flex items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 py-1 hover:border-[var(--primary)] cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition cursor-pointer"
         >
-          <ArchiveRestore className="h-3.5 w-3.5" /> Safe ZIP Restore
+          <ArchiveRestore className="h-3.5 w-3.5" /> Restore ZIP
         </button>
         {statusMsg && (
-          <span className="ml-auto truncate max-w-xs text-[var(--primary)]">{statusMsg}</span>
+          <span className="ml-auto truncate max-w-xs font-mono text-[11px] text-[var(--accent)]">
+            {statusMsg}
+          </span>
         )}
       </div>
 
@@ -230,11 +233,11 @@ export const ExplorerView: React.FC = () => {
         {/* Left file tree */}
         <div className="flex w-72 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
           {/* Breadcrumbs */}
-          <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border)] px-2.5 py-1.5 text-[11px]">
+          <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border)] px-2.5 py-1.5 text-[11px] font-mono">
             <button
               type="button"
               onClick={() => loadDir("")}
-              className="font-semibold text-[var(--primary)] hover:underline cursor-pointer"
+              className="font-medium text-[var(--text)] hover:underline cursor-pointer"
             >
               {workspace?.name || "root"}
             </button>
@@ -242,11 +245,11 @@ export const ExplorerView: React.FC = () => {
               const target = breadcrumbs.slice(0, idx + 1).join("/");
               return (
                 <React.Fragment key={target}>
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-subtle)]" />
                   <button
                     type="button"
                     onClick={() => loadDir(target)}
-                    className="hover:underline cursor-pointer"
+                    className="text-[var(--text-muted)] hover:text-[var(--text)] hover:underline cursor-pointer"
                   >
                     {seg}
                   </button>
@@ -257,28 +260,33 @@ export const ExplorerView: React.FC = () => {
 
           {/* Search + sort + create */}
           <div className="flex items-center gap-1 border-b border-[var(--border)] p-2">
-            <div className="flex flex-1 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1">
-              <Search className="h-3 w-3 text-[var(--text-muted)]" />
+            <div className="flex flex-1 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1">
+              <Search className="h-3 w-3 text-[var(--text-subtle)]" />
               <input
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
                 placeholder="Filter..."
-                className="w-full bg-transparent text-xs outline-none"
+                className="w-full bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
               />
             </div>
-            <select
+
+            <SelectPopover
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as "name" | "size" | "modified")}
-              className="rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-1 text-[10px]"
-            >
-              <option value="name">Name</option>
-              <option value="size">Size</option>
-              <option value="modified">Date</option>
-            </select>
+              onChange={(v) => setSortBy(v as "name" | "size" | "modified")}
+              options={[
+                { value: "name", label: "Name" },
+                { value: "size", label: "Size" },
+                { value: "modified", label: "Date" },
+              ]}
+              align="right"
+              menuWidthClassName="w-28"
+              triggerClassName="border border-[var(--border)] bg-[var(--bg)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text)]"
+            />
+
             <button
               type="button"
               onClick={() => handleCreate(false)}
-              className="rounded p-1 hover:bg-[var(--surface-elevated)] cursor-pointer"
+              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
               title="New file"
             >
               <FilePlus className="h-3.5 w-3.5" />
@@ -286,7 +294,7 @@ export const ExplorerView: React.FC = () => {
             <button
               type="button"
               onClick={() => handleCreate(true)}
-              className="rounded p-1 hover:bg-[var(--surface-elevated)] cursor-pointer"
+              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
               title="New folder"
             >
               <FolderPlus className="h-3.5 w-3.5" />
@@ -301,19 +309,19 @@ export const ExplorerView: React.FC = () => {
                 onClick={() =>
                   item.is_dir ? loadDir(item.rel_path) : handleOpenFile(item.rel_path)
                 }
-                className={`group flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 cursor-pointer ${
+                className={`group flex items-center justify-between gap-2 rounded-md px-2 py-1.5 cursor-pointer transition ${
                   openFile === item.rel_path
-                    ? "bg-[var(--primary)]/20 text-[var(--primary)]"
-                    : "hover:bg-[var(--surface-elevated)]"
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                 }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
                   {item.is_dir ? (
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                   ) : (
-                    <FileIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                    <FileIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
                   )}
-                  <span className="truncate">{item.name}</span>
+                  <span className="truncate font-mono text-[11.5px]">{item.name}</span>
                 </div>
                 <button
                   type="button"
@@ -321,7 +329,7 @@ export const ExplorerView: React.FC = () => {
                     e.stopPropagation();
                     handleDelete(item.rel_path);
                   }}
-                  className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--danger)]"
+                  className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -334,17 +342,18 @@ export const ExplorerView: React.FC = () => {
         <div className="flex flex-1 flex-col min-w-0 bg-[var(--bg)]">
           {openFile ? (
             <>
-              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs">
-                <span className="font-mono truncate">
-                  {openFile} {dirty ? "•" : ""}
+              <div className="flex h-9 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 text-xs">
+                <span className="font-mono text-[11.5px] truncate text-[var(--text)]">
+                  {openFile}
+                  {dirty && <span className="ml-1.5 text-[var(--accent-amber)]">●</span>}
                 </span>
                 <button
                   type="button"
                   disabled={!dirty}
                   onClick={handleSave}
-                  className="flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1 font-semibold text-[var(--primary-fg)] disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] disabled:opacity-35 cursor-pointer"
                 >
-                  <Save className="h-3.5 w-3.5" /> Save
+                  <Save className="h-3 w-3" /> Save
                 </button>
               </div>
               <div className="flex-1 overflow-auto">
@@ -361,8 +370,8 @@ export const ExplorerView: React.FC = () => {
               </div>
             </>
           ) : (
-            <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
-              Select a file from the workspace explorer to edit it inline.
+            <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-subtle)]">
+              Select a file from the workspace explorer to edit inline.
             </div>
           )}
         </div>
