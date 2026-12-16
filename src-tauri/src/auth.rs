@@ -75,6 +75,21 @@ pub async fn auth_import_cli(state: State<'_, AppState>) -> Result<AuthSessionVi
 
 #[tauri::command]
 pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(Some(tokens)) = state.token_store.load_tokens() {
+        let access = tokens.access_token.trim();
+        if !access.is_empty() {
+            let base = state.api_base_url();
+            let url = format!("{base}/auth/v1/logout?scope=local");
+            let _ = state
+                .http
+                .post(&url)
+                .header("apikey", state.anon_key())
+                .bearer_auth(access)
+                .json(&serde_json::json!({}))
+                .send()
+                .await;
+        }
+    }
     state.token_store.clear_tokens()?;
     let mut sess = state.agent_session.lock().await;
     *sess = None;

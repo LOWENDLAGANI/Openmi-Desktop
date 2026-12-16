@@ -119,7 +119,7 @@ function loadPrefs(): PersistedPrefs {
     uiScale: 1,
     reduceMotion: false,
     currency: "MYR",
-    permissionMode: "trusted",
+    permissionMode: "ask",
     reasoningEffort: "auto",
     selectedModel: "openai/gpt-4o-mini",
     terminalFontSize: 13,
