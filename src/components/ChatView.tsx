@@ -328,6 +328,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
             m.id === assistantId ? { ...m, thinking: (m.thinking || "") + delta } : m,
           ),
         );
+      } else if (evType === "failover") {
+        const note = String(
+          ev.message ??
+            (ev.to_provider ? `Switched to ${ev.to_provider}` : "Switched to backup Free API"),
+        );
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, failoverNote: note } : m)),
+        );
       } else if (evType === "tool_started" || evType === "tool_call") {
         const toolItem: ToolRunItem = {
           id: String(ev.call_id ?? ev.id ?? crypto.randomUUID()),
@@ -905,6 +913,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
 
                   return (
                     <div key={msg.id} className="space-y-3">
+                      {msg.failoverNote && (
+                        <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
+                          <span>⚡</span>
+                          <span>{msg.failoverNote}</span>
+                        </div>
+                      )}
                       {/* Collapsible "Show steps · Xm, Xs" bar matching 3082.jpg */}
                       {hasSteps && (
                         <div>

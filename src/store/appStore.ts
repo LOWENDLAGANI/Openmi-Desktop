@@ -48,6 +48,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   thinking?: string;
+  failoverNote?: string;
   tools?: ToolRunItem[];
   attachments?: { name: string; mimeType: string; previewUrl?: string }[];
   createdAt: number;
