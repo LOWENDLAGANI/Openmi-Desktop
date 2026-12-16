@@ -1,27 +1,43 @@
 # Openmi Desktop
 
-Native Windows coding studio for **Openmi**, built with **Tauri v2**, **React**, **Vite**, **TypeScript**, and **Tailwind CSS v4**, linking directly to the shared Rust crates from [`LOWENDLAGANI/Openmi-cli`](https://github.com/LOWENDLAGANI/Openmi-cli) (`openmi-core`, `openmi-client`, `openmi-checkpoints`, `openmi-platform`).
+**Native Windows coding studio for Openmi — companion to [Openmi Android](https://github.com/LOWENDLAGANI/Openmi-Android) and [Openmi CLI](https://github.com/LOWENDLAGANI/Openmi-cli).**
 
-## Features (v1.0.0)
+> **Openmi — your AI coding agent, on your phone, desktop, and terminal.**
+>
+> **Open Source Notice:** The client apps (`Openmi-Android`, `Openmi-Desktop`, `Openmi-cli`) are open source under the **MIT License**. The hosted Openmi Cloud backend is not open source.
 
-- **Shared Rust Core**: 15-tool coding agent, sub-agents, Win32 Job Objects (`KILL_ON_JOB_CLOSE`), `CREATE_NO_WINDOW`, Windows high-risk command guards, and checkpoint diff/undo.
-- **Auth**: Device-code login (`/verify`), email/password login & signup, loopback PKCE S256 for Google & GitHub, automatic token refresh, CLI credential import, Windows Credential Manager (`keyring`), and Bind Account.
-- **Coding Studio**: Streaming GFM Markdown with Copy & "Run in Terminal", collapsible Thinking cards, live ToolRunCards & sub-agent logs, `todo_write` strip, `@file` autocomplete, image attachments with vision checks, model picker (`PRO`/`ULTRA`/`BYOK`/`VISION`), and `Ctrl+K` command palette.
-- **Multi-Tab ConPTY Terminal**: Powered by `portable-pty` + `xterm.js` with auto-detection for PowerShell 7, Windows PowerShell, CMD, Git Bash, and WSL, plus font zoom and a split dock.
-- **Workspace Explorer & Editor**: Project switcher with trust banner, CodeMirror 6 editor, Reveal in Explorer, safe ZIP backup/restore (with zip-slip and symlink rejection), MCP server manager, and skills/instructions editor.
-- **Full Openmi-Android Parity**: Live 3-decimal `M` token balance, Plans & Receipts with 190+ currencies, BYOK (8 presets + `/models` probe), 5 theme modes × 14 palettes + OKLCH Palette Maker + 11 fonts, 60 s notifications inbox, and the 10-click hidden Admin Panel.
+---
 
-## Unsigned v1 Build & SmartScreen
+## What You Can Do in 5 Minutes
 
-Openmi Desktop v1.0.0 is distributed as an unsigned per-user NSIS `.exe` installer and a portable `.zip`, accompanied by an automated `SHA256SUMS.txt` and an Ed25519-signed updater manifest (`latest.json`).
+1. **Install & open a repo** — Download the Windows installer (`.exe`) or portable `.zip` from [GitHub Releases](https://github.com/LOWENDLAGANI/Openmi-Desktop/releases/latest) and open any local folder.
+2. **Pick a model or plug in your API key** — Start with **2M free starter tokens (no card required)** via Openmi Cloud, or bring your own OpenAI, Anthropic, Gemini, Groq, OpenRouter, or DeepSeek key locally.
+3. **Ask Openmi to edit code & run tests** — Watch live diffs in the built-in editor, run commands in the integrated PowerShell/Git Bash/WSL terminal, and roll back any change with one-click checkpoint undo.
+4. **Pick up where you left off on Android** — Your account, credits, and `OPENMI.md` project rules work seamlessly across Desktop, Android, and Terminal CLI.
 
-If Windows SmartScreen appears on first launch, click **More info** → **Run anyway**, and verify the download checksum against `SHA256SUMS.txt`:
+---
+
+## Download & Windows SmartScreen Note
+
+- **Latest Release (`v1.3.3`):** [GitHub Releases](https://github.com/LOWENDLAGANI/Openmi-Desktop/releases/latest)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/LOWENDLAGANI/Openmi-Desktop/releases/latest/download/SHA256SUMS.txt)
+- **Try in Browser (No Signup):** [openmi.space/try](https://www.openmi.space/try)
+
+Because the Windows installer is not yet code-signed, Windows SmartScreen may show a warning on first launch. Click **More info** → **Run anyway**, and verify the SHA-256 checksum against `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\Openmi-Desktop_1.0.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Openmi-Desktop_1.3.3_x64-setup.exe -Algorithm SHA256
 ```
 
+---
+
+## Feedback & Support
+
+Found a bug or want to request a feature? Email **support@openmi.space** or open a [GitHub Issue](https://github.com/LOWENDLAGANI/Openmi-Desktop/issues).
+
 ## Development
+
+Built with Tauri v2, React, Vite, TypeScript, Tailwind CSS v4, and shared Rust crates from [`LOWENDLAGANI/Openmi-cli`](https://github.com/LOWENDLAGANI/Openmi-cli).
 
 ```bash
 pnpm install
