@@ -25,12 +25,12 @@ interface FreeApiPreset {
 }
 
 const DEFAULT_FREE_API_PRESETS: FreeApiPreset[] = [
-  { id: "gemini", label: "Google Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", default_model: "gemini-2.5-flash", context_window: 1_000_000, key_url: "https://aistudio.google.com/apikey", hint: "Free tier via Google AI Studio (1M context)" },
-  { id: "groq", label: "Groq", base_url: "https://api.groq.com/openai/v1", default_model: "llama-3.3-70b-versatile", context_window: 32_768, key_url: "https://console.groq.com/keys", hint: "Ultra-fast free tier (Llama 3.3 70B)" },
+  { id: "gemini", label: "Google Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", default_model: "gemini-3.8-flash", context_window: 1_000_000, key_url: "https://aistudio.google.com/apikey", hint: "Free tier via Google AI Studio (1M context)" },
+  { id: "groq", label: "Groq", base_url: "https://api.groq.com/openai/v1", default_model: "openai/gpt-oss-120b", context_window: 32_768, key_url: "https://console.groq.com/keys", hint: "Ultra-fast free tier (GPT-OSS 120B)" },
   { id: "openrouter", label: "OpenRouter", base_url: "https://openrouter.ai/api/v1", default_model: "openrouter/free", context_window: 128_000, key_url: "https://openrouter.ai/keys", hint: "Free community models router" },
   { id: "mistral", label: "Mistral", base_url: "https://api.mistral.ai/v1", default_model: "mistral-small-latest", context_window: 32_768, key_url: "https://console.mistral.ai/api-keys", hint: "Free La Plateforme experiment tier" },
   { id: "cerebras", label: "Cerebras", base_url: "https://api.cerebras.ai/v1", default_model: "llama-3.3-70b", context_window: 65_536, key_url: "https://cloud.cerebras.ai", hint: "High-speed free inference tier" },
-  { id: "sambanova", label: "SambaNova", base_url: "https://api.sambanova.ai/v1", default_model: "Meta-Llama-3.3-70B-Instruct", context_window: 16_384, key_url: "https://cloud.sambanova.ai/apis", hint: "Free developer tier (Llama 3.3 70B)" },
+  { id: "sambanova", label: "SambaNova", base_url: "https://api.sambanova.ai/v1", default_model: "gpt-oss-120b", context_window: 16_384, key_url: "https://cloud.sambanova.ai/apis", hint: "Free developer tier (GPT-OSS 120B)" },
 ];
 
 interface SavedProvider {
