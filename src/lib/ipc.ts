@@ -38,6 +38,8 @@ export interface ModelInfo {
   is_byok: boolean;
   provider_name?: string | null;
   supports_vision?: boolean;
+  requires_data_consent?: boolean;
+  data_consent_accepted?: boolean;
 }
 
 export interface SessionSummary {
@@ -237,5 +239,15 @@ export const ipc = {
   }) => invoke<Record<string, unknown>>("cloud_submit_payment_proof", payload),
   cloudFetchExchangeRates: () =>
     invoke<{ rates?: Record<string, number> }>("cloud_fetch_exchange_rates"),
+  cloudAcceptModelDataConsent: (modelId: string) =>
+    invoke<{ ok?: boolean; model_id?: string; data_consent_accepted?: boolean }>(
+      "cloud_function_call",
+      {
+        functionPath: "models",
+        method: "POST",
+        body: { action: "accept_data_consent", model_id: modelId },
+        extraHeaders: null,
+      },
+    ),
   cloudOpenExternal: (url: string) => invoke<void>("cloud_open_external", { url }),
 };

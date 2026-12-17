@@ -95,6 +95,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     messages,
     setMessages,
     models,
+    setModels,
     selectedModel,
     permissionMode,
     reasoningEffort,
@@ -133,6 +134,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
   >([]);
   const [atSuggestions, setAtSuggestions] = useState<string[]>([]);
   const [customAskAnswer, setCustomAskAnswer] = useState("");
+  const [pendingConsentModel, setPendingConsentModel] = useState<ModelInfo | null>(null);
+  const [pendingConsentAction, setPendingConsentAction] = useState<"select" | "send">("select");
+  const [consentChecked, setConsentChecked] = useState(false);
+  const [consentSaving, setConsentSaving] = useState(false);
+  const [consentError, setConsentError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const [draggingSplit, setDraggingSplit] = useState(false);
 
@@ -262,9 +268,59 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     setAttachments((prev) => [...prev, ...added].slice(0, 6));
   };
 
-  const handleSend = async () => {
+  const needsDataConsent = (m: ModelInfo | undefined): boolean =>
+    Boolean(m && m.requires_data_consent && !m.data_consent_accepted);
+
+  const handleModelSelect = (modelId: string) => {
+    const picked = models.find((m) => m.id === modelId);
+    if (needsDataConsent(picked)) {
+      setPendingConsentModel(picked!);
+      setPendingConsentAction("select");
+      setConsentChecked(false);
+      setConsentError(null);
+      return;
+    }
+    updatePrefs({ selectedModel: modelId });
+  };
+
+  const handleAcceptConsent = async () => {
+    if (!pendingConsentModel || !consentChecked || consentSaving) return;
+    setConsentSaving(true);
+    setConsentError(null);
+    try {
+      await ipc.cloudAcceptModelDataConsent(pendingConsentModel.id);
+      const acceptedId = pendingConsentModel.id;
+      setModels(
+        models.map((m) =>
+          m.id === acceptedId ? { ...m, data_consent_accepted: true } : m,
+        ),
+      );
+      const action = pendingConsentAction;
+      setPendingConsentModel(null);
+      setConsentChecked(false);
+      if (action === "select") {
+        updatePrefs({ selectedModel: acceptedId });
+      } else if (action === "send") {
+        void handleSend(true);
+      }
+    } catch (err) {
+      setConsentError(String(err));
+    } finally {
+      setConsentSaving(false);
+    }
+  };
+
+  const handleSend = async (skipConsentCheck: unknown = false) => {
     const text = prompt.trim();
     if ((!text && attachments.length === 0) || streaming) return;
+
+    if (skipConsentCheck !== true && needsDataConsent(activeModelObj)) {
+      setPendingConsentModel(activeModelObj!);
+      setPendingConsentAction("send");
+      setConsentChecked(false);
+      setConsentError(null);
+      return;
+    }
 
     if (messages.length === 0 && text) {
       const cleanTitle = text.length > 68 ? `${text.slice(0, 65)}...` : text;
@@ -671,7 +727,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
               <SelectPopover
                 value={selectedModel}
                 options={modelOptions}
-                onChange={(v) => updatePrefs({ selectedModel: v })}
+                onChange={handleModelSelect}
                 searchable
                 searchPlaceholder="Filter models..."
                 direction={popoverDir}
@@ -1271,6 +1327,55 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* One-time Model Data Collection Consent Modal */}
+      {pendingConsentModel && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-md rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-5 shadow-2xl">
+            <h3 className="font-semibold text-sm mb-2 text-[var(--text)]">
+              Data usage notice · {pendingConsentModel.display_name || pendingConsentModel.label || pendingConsentModel.id}
+            </h3>
+            <p className="text-xs text-[var(--text-muted)] mb-4 leading-relaxed">
+              Providers of this model MAY keep or train on your inputs. Do not enter personal data
+              of others or sensitive data. If you object, this model is not available to you.
+            </p>
+            <label className="flex items-start gap-2.5 mb-4 cursor-pointer select-none text-xs text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                onChange={(e) => setConsentChecked(e.target.checked)}
+                disabled={consentSaving}
+                className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--primary)] cursor-pointer"
+              />
+              <span>I understand my prompts and code may be used by providers.</span>
+            </label>
+            {consentError && (
+              <p className="text-xs text-red-400 mb-3 break-words">{consentError}</p>
+            )}
+            <div className="flex justify-end gap-2 text-xs">
+              <button
+                type="button"
+                disabled={consentSaving}
+                onClick={() => {
+                  setPendingConsentModel(null);
+                  setConsentChecked(false);
+                  setConsentError(null);
+                }}
+                className="rounded-md border border-[var(--border)] px-3 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!consentChecked || consentSaving}
+                onClick={() => void handleAcceptConsent()}
+                className="rounded-md bg-[var(--primary)] px-3 py-1.5 font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {consentSaving ? "Saving..." : "Continue"}
+              </button>
+            </div>
           </div>
         </div>
       )}
