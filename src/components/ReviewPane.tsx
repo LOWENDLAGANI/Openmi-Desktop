@@ -12,8 +12,10 @@ import {
   X,
 } from "lucide-react";
 import { buildSplitRows, parseUnifiedDiff, ParsedDiffFile } from "../lib/diffParser";
+import { AnimatePresence, motion } from "motion/react";
 import { ipc } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
+import { RollingNumber, SPRING_SNAPPY, SharedPill } from "./Motion";
 
 interface ReviewPaneProps {
   onUndoCheckpoint: () => void;
@@ -96,7 +98,7 @@ export const ReviewPane: React.FC<ReviewPaneProps> = ({ onUndoCheckpoint }) => {
           <span>Review</span>
           {parsedFiles.length > 0 && (
             <span className="rounded bg-[var(--surface-elevated)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--text-muted)]">
-              {parsedFiles.length}
+              <RollingNumber value={parsedFiles.length} />
             </span>
           )}
         </button>
@@ -139,50 +141,58 @@ export const ReviewPane: React.FC<ReviewPaneProps> = ({ onUndoCheckpoint }) => {
         </button>
 
         {/* Quick File Picker Popover */}
-        {filePickerOpen && (
-          <div className="absolute left-2 top-full mt-1 z-40 w-80 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-2xl shadow-black/50">
-            <div className="flex items-center gap-1.5 border-b border-[var(--border)] px-2.5 py-2">
-              <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <input
-                autoFocus
-                value={fileQuery}
-                onChange={(e) => setFileQuery(e.target.value)}
-                placeholder="Open workspace file..."
-                className="w-full bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setFilePickerOpen(false)}
-                className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-            <div className="max-h-56 overflow-y-auto p-1">
-              {fileMatches.length === 0 ? (
-                <div className="px-3 py-4 text-center text-[11px] text-[var(--text-subtle)]">
-                  No files found
-                </div>
-              ) : (
-                fileMatches.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => {
-                      setPreviewFilePath(f);
-                      setFilePickerOpen(false);
-                      setFileQuery("");
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
-                  >
-                    <FileCode2 className="h-3 w-3 shrink-0 opacity-70" />
-                    <span className="truncate">{f}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        )}
+        <AnimatePresence>
+          {filePickerOpen && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: -6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: -4 }}
+              transition={SPRING_SNAPPY}
+              className="absolute left-2 top-full mt-1 z-40 w-80 origin-top-left overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-2xl shadow-black/50"
+            >
+              <div className="flex items-center gap-1.5 border-b border-[var(--border)] px-2.5 py-2">
+                <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <input
+                  autoFocus
+                  value={fileQuery}
+                  onChange={(e) => setFileQuery(e.target.value)}
+                  placeholder="Open workspace file..."
+                  className="w-full bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFilePickerOpen(false)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto p-1">
+                {fileMatches.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-[11px] text-[var(--text-subtle)]">
+                    No files found
+                  </div>
+                ) : (
+                  fileMatches.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => {
+                        setPreviewFilePath(f);
+                        setFilePickerOpen(false);
+                        setFileQuery("");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      <FileCode2 className="h-3 w-3 shrink-0 opacity-70" />
+                      <span className="truncate">{f}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Tab Body */}
@@ -195,28 +205,26 @@ export const ReviewPane: React.FC<ReviewPaneProps> = ({ onUndoCheckpoint }) => {
             <div className="flex items-center gap-1.5 text-[11px]">
               {/* Segmented Unified | Split toggle */}
               <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setDiffMode("unified")}
-                  className={`rounded px-2 py-0.5 transition cursor-pointer ${
-                    diffMode === "unified"
-                      ? "bg-[var(--surface-elevated)] text-[var(--text)] font-medium"
-                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  Unified
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDiffMode("split")}
-                  className={`rounded px-2 py-0.5 transition cursor-pointer ${
-                    diffMode === "split"
-                      ? "bg-[var(--surface-elevated)] text-[var(--text)] font-medium"
-                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  Split
-                </button>
+                {(["unified", "split"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setDiffMode(m)}
+                    className={`relative rounded px-2 py-0.5 transition cursor-pointer ${
+                      diffMode === m
+                        ? "text-[var(--text)] font-medium"
+                        : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {diffMode === m && (
+                      <SharedPill
+                        layoutId="review-diff-mode"
+                        className="absolute inset-0 rounded bg-[var(--surface-elevated)]"
+                      />
+                    )}
+                    <span className="relative z-10">{m === "unified" ? "Unified" : "Split"}</span>
+                  </button>
+                ))}
               </div>
 
               {parsedFiles.length > 0 && (

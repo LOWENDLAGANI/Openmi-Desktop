@@ -44,7 +44,14 @@ import { SettingsView } from "./components/SettingsView";
 import { AdminView } from "./components/AdminView";
 import { CommandPalette } from "./components/CommandPalette";
 import { BindAccountModal } from "./components/BindAccountModal";
+import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import { OpenmiGlyph } from "./components/OpenmiWordmark";
+import {
+  RollingNumber,
+  SPRING_SMOOTH,
+  SPRING_SNAPPY,
+  SharedPill,
+} from "./components/Motion";
 
 function countMcpServers(jsonText: string): number {
   try {
@@ -101,6 +108,7 @@ export const App: React.FC = () => {
     activeTerminalTabId,
     addTerminalTab,
     detectedShells,
+    reduceMotion,
   } = useAppStore();
 
   const lastNotifIdRef = useRef<string | null>(null);
@@ -470,7 +478,11 @@ export const App: React.FC = () => {
   }
 
   if (!auth?.signed_in) {
-    return <AuthGate />;
+    return (
+      <MotionConfig reducedMotion={reduceMotion ? "always" : "user"}>
+        <AuthGate />
+      </MotionConfig>
+    );
   }
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -521,370 +533,447 @@ export const App: React.FC = () => {
     admin: "Admin Panel",
   };
 
+  const showUpdateBanner =
+    (updater.status === "available" &&
+      updater.availableVersion &&
+      updater.dismissedVersion !== updater.availableVersion) ||
+    updater.status === "downloading" ||
+    updater.status === "installing" ||
+    (updater.status === "error" &&
+      updater.availableVersion !== null &&
+      activeTab !== "settings");
+
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--surface)] text-[var(--text)] select-none">
-      {/* Slim Top Chrome Bar */}
-      <header className="flex h-10 shrink-0 items-center justify-between bg-[var(--surface)] px-3 text-xs">
-        {/* Left: Emblem + Sidebar Toggle + Search/Command Palette */}
-        <div className="flex items-center gap-1 min-w-0">
-          <button
-            type="button"
-            onClick={() => registerLogoClick()}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
-            title={`Openmi Desktop v${updater.currentVersion}`}
-          >
-            <OpenmiGlyph className="h-[17px] w-[17px]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSessionsDrawerOpen(!sessionsDrawerOpen)}
-            title={sessionsDrawerOpen ? "Hide sidebar" : "Show sidebar"}
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
-              sessionsDrawerOpen
-                ? "text-[var(--text)] hover:bg-[var(--surface-hover)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-            }`}
-          >
-            <PanelLeft className="h-[15px] w-[15px]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCommandPaletteOpen(true)}
-            title="Search & Commands (Ctrl+K)"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-          >
-            <Search className="h-[15px] w-[15px]" />
-          </button>
-
-          {(activeTab !== "chat" || !sessionsDrawerOpen) && (
-            <span className="ml-2 truncate text-[12.5px] font-medium text-[var(--text-muted)] max-w-[320px]">
-              {tabTitles[activeTab]}
-            </span>
-          )}
-        </div>
-
-        {/* Right: Balance pill + Workspace pane toggles */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab("plans")}
-            title={`Openmi Cloud (${credits?.plan || "free"}) · Click for Plans & Credits`}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-            <span>{formatTokenBalanceM(totalBalanceUnits)}</span>
-          </button>
-
-          {activeTab === "chat" && (
-            <button
-              type="button"
-              onClick={() => setCheckpointDrawerOpen(!checkpointDrawerOpen)}
-              title="Toggle Review & Session Changes pane"
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
-                checkpointDrawerOpen
-                  ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-              }`}
-            >
-              <PanelRight className="h-[15px] w-[15px]" />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setTerminalDockOpen(!terminalDockOpen)}
-            title="Toggle Split Terminal Dock"
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
-              terminalDockOpen
-                ? "bg-[var(--surface-elevated)] text-[var(--text)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-            }`}
-          >
-            <PanelBottom className="h-[15px] w-[15px]" />
-          </button>
-        </div>
-      </header>
-
-      {/* Main Horizontal Split: Left Sidebar + Framed Deep-Black Canvas */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Navigation & Conversations Sidebar */}
-        {sessionsDrawerOpen && (
-          <aside className="flex w-[244px] shrink-0 flex-col bg-[var(--surface)] px-2.5 pb-2.5 pt-0.5">
-            {/* Primary + New Conversation Button */}
-            <button
-              type="button"
-              onClick={handleStartNewSession}
-              className="flex w-full items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[13px] font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
-            >
-              <Plus className="h-4 w-4 text-[var(--text-muted)]" />
-              <span>New Conversation</span>
-            </button>
-
-            {/* Primary Navigation Links */}
-            <nav className="mt-2 space-y-0.5">
-              {sidebarNavItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition cursor-pointer ${
-                      active
-                        ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <span className={active ? "text-[var(--text)]" : "text-[var(--text-muted)]"}>
-                        {item.icon}
-                      </span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.meta && (
-                      <span className="rounded-md bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
-                        {item.meta}
-                      </span>
-                    )}
-                    {item.dot && (
-                      <span className="h-2 w-2 rounded-full bg-[var(--accent)] shrink-0" />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* Conversations Section */}
-            <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
-              <span className="text-[11.5px] font-medium text-[var(--text-subtle)]">
-                Recent
-              </span>
-              {sessions.length > 0 && (
-                <span className="text-[11px] text-[var(--text-subtle)]">{sessions.length}</span>
-              )}
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
-              {sessions.length === 0 ? (
-                <p className="px-2.5 py-3 text-[12px] text-[var(--text-subtle)]">
-                  No conversations yet
-                </p>
-              ) : (
-                sessions.map((s) => {
-                  const isActive = activeTab === "chat" && activeSessionId === s.id;
-                  return (
-                    <div
-                      key={s.id}
-                      onClick={() => handleQuickLoadSession(s.id, s.preview)}
-                      className={`group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] cursor-pointer transition ${
-                        isActive
-                          ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
-                          : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                      }`}
-                    >
-                      <span className="truncate flex-1">{s.preview || "Untitled"}</span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isActive && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                        )}
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            await ipc.agentDeleteSession(s.id).catch(() => {});
-                            setSessions(sessions.filter((x) => x.id !== s.id));
-                          }}
-                          className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-subtle)] hover:text-[var(--danger)] transition cursor-pointer"
-                          title="Delete conversation"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Pinned Bottom Settings Footer */}
-            <div className="mt-2 pt-2 border-t border-[var(--border)]/60">
-              <button
+    <MotionConfig reducedMotion={reduceMotion ? "always" : "user"}>
+      <LayoutGroup>
+        <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--surface)] text-[var(--text)] select-none">
+          {/* Slim Top Chrome Bar */}
+          <header className="flex h-10 shrink-0 items-center justify-between bg-[var(--surface)] px-3 text-xs">
+            {/* Left: Emblem + Sidebar Toggle + Search/Command Palette */}
+            <div className="flex items-center gap-1 min-w-0">
+              <motion.button
                 type="button"
-                onClick={() => setActiveTab("settings")}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition cursor-pointer ${
-                  activeTab === "settings"
-                    ? "bg-[var(--surface-elevated)] font-medium text-[var(--text)]"
+                whileTap={{ scale: 0.9 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => registerLogoClick()}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+                title={`Openmi Desktop v${updater.currentVersion}`}
+              >
+                <OpenmiGlyph className="h-[17px] w-[17px]" />
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => setSessionsDrawerOpen(!sessionsDrawerOpen)}
+                title={sessionsDrawerOpen ? "Hide sidebar" : "Show sidebar"}
+                className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+                  sessionsDrawerOpen
+                    ? "text-[var(--text)] hover:bg-[var(--surface-hover)]"
                     : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Settings className="h-[15px] w-[15px]" />
-                  <span>Settings</span>
+                <PanelLeft className="h-[15px] w-[15px]" />
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => setCommandPaletteOpen(true)}
+                title="Search & Commands (Ctrl+K)"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+              >
+                <Search className="h-[15px] w-[15px]" />
+              </motion.button>
+
+              {(activeTab !== "chat" || !sessionsDrawerOpen) && (
+                <span className="ml-2 truncate text-[12.5px] font-medium text-[var(--text-muted)] max-w-[320px]">
+                  {tabTitles[activeTab]}
                 </span>
-                {hasAvailableUpdate && (
-                  <span
-                    title={`v${updater.availableVersion} ready`}
-                    className="h-2 w-2 rounded-full bg-[var(--accent)]"
-                  />
-                )}
-              </button>
+              )}
             </div>
-          </aside>
-        )}
 
-        {/* Inset Rounded Main Viewport Frame */}
-        <div
-          className={`flex flex-1 flex-col min-w-0 min-h-0 pb-2 pr-2 ${
-            sessionsDrawerOpen ? "" : "pl-2"
-          }`}
-        >
-          <div className="flex flex-1 flex-col min-h-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
-            {/* Non-intrusive Auto-Update Banner */}
-            {((updater.status === "available" &&
-              updater.availableVersion &&
-              updater.dismissedVersion !== updater.availableVersion) ||
-              updater.status === "downloading" ||
-              updater.status === "installing" ||
-              (updater.status === "error" &&
-                updater.availableVersion !== null &&
-                activeTab !== "settings")) && (
-              <div className="shrink-0 border-b border-[var(--accent)]/30 bg-[var(--accent)]/10 px-3.5 py-1.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {updater.status === "downloading" || updater.status === "installing" ? (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                    )}
-                    <span className="text-[var(--text)] truncate">
-                      {updater.status === "available" && (
-                        <>
-                          Openmi Desktop{" "}
-                          <span className="font-mono font-medium">v{updater.availableVersion}</span>{" "}
-                          is available
-                        </>
-                      )}
-                      {updater.status === "downloading" && (
-                        <>
-                          Downloading{" "}
-                          <span className="font-mono font-medium">v{updater.availableVersion}</span>
-                          {" · "}
-                          <span className="font-mono text-[var(--text-muted)]">
-                            {updater.percent !== null ? `${updater.percent}%` : ""}
-                            {updater.totalBytes
-                              ? `${updater.percent !== null ? " (" : ""}${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}${updater.percent !== null ? ")" : ""}`
-                              : ` ${formatBytes(updater.downloadedBytes)}`}
-                          </span>
-                        </>
-                      )}
-                      {updater.status === "installing" && (
-                        <>
-                          Installing{" "}
-                          <span className="font-mono font-medium">v{updater.availableVersion}</span>{" "}
-                          & restarting...
-                        </>
-                      )}
-                      {updater.status === "error" && (
-                        <span className="text-[var(--danger)]">
-                          Update failed: {updater.error || "Unknown error"}
-                        </span>
-                      )}
-                    </span>
-                  </div>
+            {/* Right: Balance pill + Workspace pane toggles */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.95 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => setActiveTab("plans")}
+                title={`Openmi Cloud (${credits?.plan || "free"}) · Click for Plans & Credits`}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+                <RollingNumber value={formatTokenBalanceM(totalBalanceUnits)} />
+              </motion.button>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {updater.status === "downloading" && (
-                      <div className="w-28 h-1.5 overflow-hidden rounded-full bg-[var(--surface-elevated)]">
-                        <div
-                          className={`h-full rounded-full bg-[var(--accent)] transition-all duration-150 ${
-                            updater.percent === null ? "w-1/2 animate-pulse" : ""
-                          }`}
-                          style={updater.percent !== null ? { width: `${updater.percent}%` } : undefined}
-                        />
-                      </div>
-                    )}
-
-                    {updater.status === "available" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => downloadAndInstallUpdate()}
-                          className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
-                        >
-                          Update & Restart
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => dismissUpdateBanner()}
-                          title="Dismiss until next version"
-                          className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </>
-                    )}
-
-                    {updater.status === "error" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => downloadAndInstallUpdate()}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
-                        >
-                          <RefreshCw className="h-3 w-3" /> Retry
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => dismissUpdateBanner()}
-                          title="Dismiss"
-                          className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Active View */}
-            <main className="flex-1 min-h-0 overflow-hidden select-text">
-              {activeTab === "chat" && <ChatView onRunInTerminal={handleRunInTerminal} />}
-              {activeTab === "explorer" && <ExplorerView />}
-              {activeTab === "terminal" && <TerminalView />}
-              {activeTab === "mcp" && <McpSkillsView />}
-              {activeTab === "plans" && <PlansReceiptsView />}
-              {activeTab === "byok" && <ByokView />}
-              {activeTab === "notifications" && <NotificationsView />}
-              {activeTab === "settings" && <SettingsView />}
-              {activeTab === "admin" && adminUnlocked && <AdminView />}
-            </main>
-
-            {/* Resizable Split Terminal Dock */}
-            {terminalDockOpen && activeTab !== "terminal" && (
-              <>
-                <div
-                  className="split-handle-y"
-                  data-dragging={draggingDock ? "true" : "false"}
-                  onMouseDown={startDockResize}
-                />
-                <div
-                  className="shrink-0 overflow-hidden"
-                  style={{ height: `${terminalDockHeight}px` }}
+              {activeTab === "chat" && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  transition={SPRING_SNAPPY}
+                  onClick={() => setCheckpointDrawerOpen(!checkpointDrawerOpen)}
+                  title="Toggle Review & Session Changes pane"
+                  className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+                    checkpointDrawerOpen
+                      ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                      : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                  }`}
                 >
-                  <TerminalView compact onCloseDock={() => setTerminalDockOpen(false)} />
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
+                  <PanelRight className="h-[15px] w-[15px]" />
+                </motion.button>
+              )}
 
-      <CommandPalette />
-      <BindAccountModal />
-    </div>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_SNAPPY}
+                onClick={() => setTerminalDockOpen(!terminalDockOpen)}
+                title="Toggle Split Terminal Dock"
+                className={`flex h-7 w-7 items-center justify-center rounded-md transition cursor-pointer ${
+                  terminalDockOpen
+                    ? "bg-[var(--surface-elevated)] text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                }`}
+              >
+                <PanelBottom className="h-[15px] w-[15px]" />
+              </motion.button>
+            </div>
+          </header>
+
+          {/* Main Horizontal Split: Left Sidebar + Framed Deep-Black Canvas */}
+          <div className="flex flex-1 min-h-0 overflow-hidden">
+            {/* Left Navigation & Conversations Sidebar */}
+            <AnimatePresence initial={false}>
+              {sessionsDrawerOpen && (
+                <motion.aside
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{ width: 244, opacity: 1 }}
+                  exit={{ width: 0, opacity: 0 }}
+                  transition={SPRING_SMOOTH}
+                  className="flex shrink-0 flex-col overflow-hidden bg-[var(--surface)]"
+                >
+                  <div className="flex w-[244px] flex-1 min-h-0 flex-col px-2.5 pb-2.5 pt-0.5">
+                    {/* Primary + New Conversation Button */}
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.97 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={handleStartNewSession}
+                      className="flex w-full items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-[13px] font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4 text-[var(--text-muted)]" />
+                      <span>New Conversation</span>
+                    </motion.button>
+
+                    {/* Primary Navigation Links */}
+                    <nav className="mt-2 space-y-0.5">
+                      {sidebarNavItems.map((item) => {
+                        const active = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setActiveTab(item.id)}
+                            className={`relative flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition cursor-pointer ${
+                              active
+                                ? "font-medium text-[var(--text)]"
+                                : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                            }`}
+                          >
+                            {active && <SharedPill layoutId="desktop-sidebar-nav" />}
+                            <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+                              <span className={active ? "text-[var(--text)]" : "text-[var(--text-muted)]"}>
+                                {item.icon}
+                              </span>
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {item.meta && (
+                              <span className="relative z-10 rounded-md bg-[var(--surface-hover)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                                <RollingNumber value={item.meta} />
+                              </span>
+                            )}
+                            {item.dot && (
+                              <motion.span
+                                initial={{ scale: 0 }}
+                                animate={{ scale: 1 }}
+                                transition={SPRING_SNAPPY}
+                                className="relative z-10 h-2 w-2 rounded-full bg-[var(--accent)] shrink-0"
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </nav>
+
+                    {/* Conversations Section */}
+                    <div className="mt-5 mb-1.5 flex items-center justify-between px-2.5">
+                      <span className="text-[11.5px] font-medium text-[var(--text-subtle)]">
+                        Recent
+                      </span>
+                      {sessions.length > 0 && (
+                        <RollingNumber
+                          value={sessions.length}
+                          className="text-[11px] text-[var(--text-subtle)]"
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
+                      {sessions.length === 0 ? (
+                        <p className="px-2.5 py-3 text-[12px] text-[var(--text-subtle)]">
+                          No conversations yet
+                        </p>
+                      ) : (
+                        sessions.map((s, idx) => {
+                          const isActive = activeTab === "chat" && activeSessionId === s.id;
+                          return (
+                            <motion.div
+                              key={s.id}
+                              initial={{ opacity: 0, x: -6 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={{ ...SPRING_SMOOTH, delay: Math.min(idx * 0.025, 0.2) }}
+                              onClick={() => handleQuickLoadSession(s.id, s.preview)}
+                              className={`relative group flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] cursor-pointer transition ${
+                                isActive
+                                  ? "font-medium text-[var(--text)]"
+                                  : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                              }`}
+                            >
+                              {isActive && <SharedPill layoutId="desktop-recent-session" />}
+                              <span className="relative z-10 truncate flex-1">{s.preview || "Untitled"}</span>
+                              <div className="relative z-10 flex items-center gap-1.5 shrink-0">
+                                {isActive && (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    await ipc.agentDeleteSession(s.id).catch(() => {});
+                                    setSessions(sessions.filter((x) => x.id !== s.id));
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-subtle)] hover:text-[var(--danger)] transition cursor-pointer"
+                                  title="Delete conversation"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </motion.div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Pinned Bottom Settings Footer */}
+                    <div className="mt-2 pt-2 border-t border-[var(--border)]/60">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("settings")}
+                        className={`relative flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition cursor-pointer ${
+                          activeTab === "settings"
+                            ? "font-medium text-[var(--text)]"
+                            : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                        }`}
+                      >
+                        {activeTab === "settings" && <SharedPill layoutId="desktop-sidebar-nav" />}
+                        <span className="relative z-10 flex items-center gap-2.5">
+                          <Settings className="h-[15px] w-[15px]" />
+                          <span>Settings</span>
+                        </span>
+                        {hasAvailableUpdate && (
+                          <span
+                            title={`v${updater.availableVersion} ready`}
+                            className="relative z-10 h-2 w-2 rounded-full bg-[var(--accent)]"
+                          />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </motion.aside>
+              )}
+            </AnimatePresence>
+
+            {/* Inset Rounded Main Viewport Frame */}
+            <div
+              className={`flex flex-1 flex-col min-w-0 min-h-0 pb-2 pr-2 ${
+                sessionsDrawerOpen ? "" : "pl-2"
+              }`}
+            >
+              <div className="flex flex-1 flex-col min-h-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+                {/* Non-intrusive Auto-Update Banner */}
+                <AnimatePresence initial={false}>
+                  {showUpdateBanner && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: "auto", opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={SPRING_SMOOTH}
+                      className="shrink-0 overflow-hidden border-b border-[var(--accent)]/30 bg-[var(--accent)]/10 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {updater.status === "downloading" || updater.status === "installing" ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          )}
+                          <span className="text-[var(--text)] truncate">
+                            {updater.status === "available" && (
+                              <>
+                                Openmi Desktop{" "}
+                                <span className="font-mono font-medium">v{updater.availableVersion}</span>{" "}
+                                is available
+                              </>
+                            )}
+                            {updater.status === "downloading" && (
+                              <>
+                                Downloading{" "}
+                                <span className="font-mono font-medium">v{updater.availableVersion}</span>
+                                {" · "}
+                                <span className="font-mono text-[var(--text-muted)]">
+                                  {updater.percent !== null ? <RollingNumber value={`${updater.percent}%`} /> : ""}
+                                  {updater.totalBytes
+                                    ? `${updater.percent !== null ? " (" : ""}${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)}${updater.percent !== null ? ")" : ""}`
+                                    : ` ${formatBytes(updater.downloadedBytes)}`}
+                                </span>
+                              </>
+                            )}
+                            {updater.status === "installing" && (
+                              <>
+                                Installing{" "}
+                                <span className="font-mono font-medium">v{updater.availableVersion}</span>{" "}
+                                & restarting...
+                              </>
+                            )}
+                            {updater.status === "error" && (
+                              <span className="text-[var(--danger)]">
+                                Update failed: {updater.error || "Unknown error"}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {updater.status === "downloading" && (
+                            <div className="w-28 h-1.5 overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                              <motion.div
+                                className={`h-full rounded-full bg-[var(--accent)] ${
+                                  updater.percent === null ? "w-1/2 animate-pulse" : ""
+                                }`}
+                                animate={updater.percent !== null ? { width: `${updater.percent}%` } : undefined}
+                                transition={SPRING_SMOOTH}
+                              />
+                            </div>
+                          )}
+
+                          {updater.status === "available" && (
+                            <>
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.95 }}
+                                transition={SPRING_SNAPPY}
+                                onClick={() => downloadAndInstallUpdate()}
+                                className="inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
+                              >
+                                Update & Restart
+                              </motion.button>
+                              <button
+                                type="button"
+                                onClick={() => dismissUpdateBanner()}
+                                title="Dismiss until next version"
+                                className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+
+                          {updater.status === "error" && (
+                            <>
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.95 }}
+                                transition={SPRING_SNAPPY}
+                                onClick={() => downloadAndInstallUpdate()}
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-[11px] text-[var(--text)] hover:border-[var(--border-strong)] transition cursor-pointer"
+                              >
+                                <RefreshCw className="h-3 w-3" /> Retry
+                              </motion.button>
+                              <button
+                                type="button"
+                                onClick={() => dismissUpdateBanner()}
+                                title="Dismiss"
+                                className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Active View with subtle spring cross-transition */}
+                <main className="relative flex-1 min-h-0 overflow-hidden select-text">
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={activeTab}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                      className="h-full w-full"
+                    >
+                      {activeTab === "chat" && <ChatView onRunInTerminal={handleRunInTerminal} />}
+                      {activeTab === "explorer" && <ExplorerView />}
+                      {activeTab === "terminal" && <TerminalView />}
+                      {activeTab === "mcp" && <McpSkillsView />}
+                      {activeTab === "plans" && <PlansReceiptsView />}
+                      {activeTab === "byok" && <ByokView />}
+                      {activeTab === "notifications" && <NotificationsView />}
+                      {activeTab === "settings" && <SettingsView />}
+                      {activeTab === "admin" && adminUnlocked && <AdminView />}
+                    </motion.div>
+                  </AnimatePresence>
+                </main>
+
+                {/* Resizable Split Terminal Dock */}
+                <AnimatePresence initial={false}>
+                  {terminalDockOpen && activeTab !== "terminal" && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: terminalDockHeight + 5, opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={SPRING_SMOOTH}
+                      className="flex shrink-0 flex-col overflow-hidden"
+                    >
+                      <div
+                        className="split-handle-y"
+                        data-dragging={draggingDock ? "true" : "false"}
+                        onMouseDown={startDockResize}
+                      />
+                      <div
+                        className="flex-1 min-h-0 overflow-hidden"
+                        style={{ height: `${terminalDockHeight}px` }}
+                      >
+                        <TerminalView compact onCloseDock={() => setTerminalDockOpen(false)} />
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            </div>
+          </div>
+
+          <CommandPalette />
+          <BindAccountModal />
+        </div>
+      </LayoutGroup>
+    </MotionConfig>
   );
 };

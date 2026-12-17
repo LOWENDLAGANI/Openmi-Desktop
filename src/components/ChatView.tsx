@@ -30,9 +30,17 @@ import {
   ToolRunItem,
   useAppStore,
 } from "../store/appStore";
+import { AnimatePresence, motion } from "motion/react";
 import { PopoverOption, SelectPopover } from "./Dropdown";
 import { OpenmiMark } from "./OpenmiWordmark";
 import { ReviewPane } from "./ReviewPane";
+import {
+  MorphSwap,
+  SPRING_SMOOTH,
+  SPRING_SNAPPY,
+  StaggerGroup,
+  StaggerItem,
+} from "./Motion";
 
 interface ChatViewProps {
   onRunInTerminal: (command: string) => void;
@@ -592,21 +600,29 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
     return (
       <div className="relative w-full">
         {/* `@file` autocomplete dropdown */}
-        {atSuggestions.length > 0 && (
-          <div className="absolute bottom-full left-0 right-0 mb-2 max-h-48 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 shadow-2xl shadow-black/60 z-30">
-            {atSuggestions.map((file) => (
-              <button
-                key={file}
-                type="button"
-                onClick={() => insertAtMention(file)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
-              >
-                <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                <span className="truncate">@{file}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <AnimatePresence>
+          {atSuggestions.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.97 }}
+              transition={SPRING_SNAPPY}
+              className="absolute bottom-full left-0 right-0 mb-2 max-h-48 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 shadow-2xl shadow-black/60 z-30"
+            >
+              {atSuggestions.map((file) => (
+                <button
+                  key={file}
+                  type="button"
+                  onClick={() => insertAtMention(file)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                  <span className="truncate">@{file}</span>
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Hidden file input */}
         <input
@@ -621,8 +637,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
           }}
         />
 
-        {/* Composer Shell */}
-        <div className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_12px_40px_rgba(0,0,0,0.42)] transition focus-within:border-[var(--border-strong)]">
+        {/* Composer Shell (Shared element between hero and docked states) */}
+        <motion.div
+          layoutId="chat-composer"
+          transition={SPRING_SMOOTH}
+          className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_12px_40px_rgba(0,0,0,0.42)] transition-colors focus-within:border-[var(--border-strong)]"
+        >
           {/* Top Context Strip (shown only in active docked chat; hero places pills below) */}
           {!isHero && (
             <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)]/70 px-3 py-1.5 text-[12px] text-[var(--text-muted)]">
@@ -787,39 +807,42 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                 title="Reasoning effort"
               />
 
-              {streaming ? (
-                <button
-                  type="button"
-                  onClick={() => ipc.agentCancelTurn()}
-                  title="Stop generating"
-                  className={`flex h-8 w-8 items-center justify-center bg-[var(--danger)] text-white hover:opacity-90 transition cursor-pointer ${
-                    isHero ? "rounded-lg" : "rounded-full"
-                  }`}
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!prompt.trim() && attachments.length === 0}
-                  onClick={handleSend}
-                  title="Send prompt (Enter)"
-                  className={`flex h-8 w-8 items-center justify-center transition cursor-pointer disabled:cursor-not-allowed ${
-                    isHero
-                      ? "rounded-lg bg-[var(--surface-hover)] text-[var(--text)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-45"
-                      : "rounded-full bg-[var(--accent)] text-white hover:brightness-110 disabled:opacity-35"
-                  }`}
-                >
-                  {isHero ? (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.9 }}
+                animate={{
+                  borderRadius: streaming ? 10 : isHero ? 8 : 999,
+                  backgroundColor: streaming
+                    ? "var(--danger)"
+                    : isHero
+                      ? "var(--surface-hover)"
+                      : "var(--accent)",
+                }}
+                transition={SPRING_SNAPPY}
+                disabled={!streaming && !prompt.trim() && attachments.length === 0}
+                onClick={streaming ? () => ipc.agentCancelTurn() : handleSend}
+                title={streaming ? "Stop generating" : "Send prompt (Enter)"}
+                className={`flex h-8 w-8 items-center justify-center transition-opacity cursor-pointer disabled:cursor-not-allowed ${
+                  streaming
+                    ? "text-white hover:opacity-90"
+                    : isHero
+                      ? "text-[var(--text)] hover:bg-[var(--accent)] hover:text-white disabled:opacity-45"
+                      : "text-white hover:brightness-110 disabled:opacity-35"
+                }`}
+              >
+                <MorphSwap activeKey={streaming ? "stop" : isHero ? "send-hero" : "send-docked"}>
+                  {streaming ? (
+                    <Square className="h-3 w-3 fill-current" />
+                  ) : isHero ? (
                     <ArrowUp className="h-4 w-4" />
                   ) : (
                     <ArrowRight className="h-4 w-4" />
                   )}
-                </button>
-              )}
+                </MorphSwap>
+              </motion.button>
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
     );
   };
@@ -836,20 +859,20 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
       {/* === EMPTY START SCREEN (Centered Emblem + Greeting, Centered Composer, Pills Below) === */}
       {messages.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center px-6 pb-12 min-w-0 h-full bg-[var(--bg)]">
-          <div className="flex w-full max-w-[700px] flex-col items-center">
-            <div className="mb-8 flex flex-col items-center select-none">
+          <StaggerGroup className="flex w-full max-w-[700px] flex-col items-center">
+            <StaggerItem className="mb-8 flex flex-col items-center select-none">
               <OpenmiMark className="h-14 w-14 text-[var(--text-muted)]/75 mb-4" />
               <h1 className="text-center text-[22px] sm:text-[24px] font-medium tracking-[-0.025em] text-[var(--text)]">
                 {displayName
                   ? `Welcome back, ${displayName}. Where should we pick up?`
                   : "Welcome back. Where should we pick up?"}
               </h1>
-            </div>
+            </StaggerItem>
 
-            {renderComposerCard("hero")}
+            <StaggerItem className="w-full">{renderComposerCard("hero")}</StaggerItem>
 
             {/* Centered Workspace + Mode/Permission Pills Below Composer */}
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
+            <StaggerItem className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
               <button
                 type="button"
                 onClick={handleSelectWorkspaceFolder}
@@ -903,8 +926,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                 )}
                 title="Tool permission mode"
               />
-            </div>
-          </div>
+            </StaggerItem>
+          </StaggerGroup>
         </div>
       ) : (
         /* === ACTIVE SPLIT WORKSPACE (OpenCode Desktop 3082.jpg) === */
@@ -1164,21 +1187,28 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
                                             <Play className="h-2.5 w-2.5" /> Run
                                           </button>
                                         )}
-                                        <button
+                                        <motion.button
                                           type="button"
+                                          whileTap={{ scale: 0.94 }}
+                                          transition={SPRING_SNAPPY}
                                           onClick={() => copyCode(seg.code, `${msg.id}-${i}`)}
                                           className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                                         >
-                                          {copiedKey === `${msg.id}-${i}` ? (
-                                            <>
-                                              <Check className="h-3 w-3 text-[var(--success)]" /> Copied
-                                            </>
-                                          ) : (
-                                            <>
-                                              <Copy className="h-3 w-3" /> Copy
-                                            </>
-                                          )}
-                                        </button>
+                                          <MorphSwap
+                                            activeKey={copiedKey === `${msg.id}-${i}` ? "copied" : "copy"}
+                                            className="inline-flex items-center gap-1"
+                                          >
+                                            {copiedKey === `${msg.id}-${i}` ? (
+                                              <>
+                                                <Check className="h-3 w-3 text-[var(--success)]" /> Copied
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Copy className="h-3 w-3" /> Copy
+                                              </>
+                                            )}
+                                          </MorphSwap>
+                                        </motion.button>
                                       </div>
                                     </div>
                                     <pre className="overflow-x-auto p-3 text-[12px] font-mono leading-relaxed text-[var(--text)]">

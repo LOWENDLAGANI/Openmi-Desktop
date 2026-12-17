@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { ExternalLink, KeyRound, Laptop, Loader2, LogIn, Mail, Terminal } from "lucide-react";
 import { DeviceStartResponse, ipc } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
+import { AnimatePresence, motion } from "motion/react";
 import { OpenmiWordmark } from "./OpenmiWordmark";
+import { SPRING_SMOOTH, SPRING_SNAPPY, SharedPill } from "./Motion";
 
 export const AuthGate: React.FC = () => {
   const setAuth = useAppStore((s) => s.setAuth);
@@ -170,49 +172,69 @@ export const AuthGate: React.FC = () => {
                   setMode(id);
                   setError(null);
                 }}
-                className={`flex-1 rounded py-1.5 font-medium transition cursor-pointer ${
+                className={`relative flex-1 rounded py-1.5 font-medium transition cursor-pointer ${
                   mode === id
-                    ? "bg-[var(--surface-elevated)] text-[var(--text)] border border-[var(--border-strong)]"
-                    : "border border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
+                    ? "text-[var(--text)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
                 }`}
               >
-                {label}
+                {mode === id && (
+                  <SharedPill
+                    layoutId="auth-mode-pill"
+                    className="absolute inset-0 rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)]"
+                  />
+                )}
+                <span className="relative z-10">{label}</span>
               </button>
             ))}
           </div>
 
           {mode === "device" ? (
             <div className="space-y-3">
-              {deviceFlow ? (
-                <div className="rounded-md border border-[var(--border-strong)] bg-[var(--bg)] p-4 text-center">
-                  <p className="text-[11px] text-[var(--text-muted)] mb-1.5">
-                    Enter this code at <span className="font-mono text-[var(--text)]">openmi.space/verify</span>
-                  </p>
-                  <div className="font-mono text-2xl font-bold tracking-[0.2em] text-[var(--text)] select-all">
-                    {deviceFlow.user_code}
-                  </div>
-                  <div className="mt-3 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" /> Waiting for browser approval...
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => ipc.cloudOpenExternal(deviceFlow.verify_url)}
-                    className="mt-3 inline-flex items-center gap-1.5 text-xs text-[var(--accent)] hover:underline cursor-pointer"
+              <AnimatePresence mode="wait" initial={false}>
+                {deviceFlow ? (
+                  <motion.div
+                    key="device-code-card"
+                    layoutId="auth-device-morph"
+                    initial={{ opacity: 0, scale: 0.96 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.96 }}
+                    transition={SPRING_SMOOTH}
+                    className="rounded-md border border-[var(--border-strong)] bg-[var(--bg)] p-4 text-center"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" /> Re-open verification page
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={startDeviceLogin}
-                  className="flex w-full items-center justify-center gap-2 rounded-md bg-[var(--primary)] px-4 py-2.5 text-xs font-semibold text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer disabled:opacity-50"
-                >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Laptop className="h-3.5 w-3.5" />}
-                  Sign in with Browser Device Code
-                </button>
-              )}
+                    <p className="text-[11px] text-[var(--text-muted)] mb-1.5">
+                      Enter this code at <span className="font-mono text-[var(--text)]">openmi.space/verify</span>
+                    </p>
+                    <div className="font-mono text-2xl font-bold tracking-[0.2em] text-[var(--text)] select-all">
+                      {deviceFlow.user_code}
+                    </div>
+                    <div className="mt-3 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" /> Waiting for browser approval...
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => ipc.cloudOpenExternal(deviceFlow.verify_url)}
+                      className="mt-3 inline-flex items-center gap-1.5 text-xs text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> Re-open verification page
+                    </button>
+                  </motion.div>
+                ) : (
+                  <motion.button
+                    key="device-code-btn"
+                    layoutId="auth-device-morph"
+                    type="button"
+                    whileTap={{ scale: 0.98 }}
+                    transition={SPRING_SNAPPY}
+                    disabled={busy}
+                    onClick={startDeviceLogin}
+                    className="flex w-full items-center justify-center gap-2 rounded-md bg-[var(--primary)] px-4 py-2.5 text-xs font-semibold text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Laptop className="h-3.5 w-3.5" />}
+                    Sign in with Browser Device Code
+                  </motion.button>
+                )}
+              </AnimatePresence>
             </div>
           ) : (
             <form onSubmit={handleEmailSubmit} className="space-y-3">

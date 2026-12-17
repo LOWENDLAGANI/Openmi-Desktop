@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { SPRING_SNAPPY } from "./Motion";
 
 export interface PopoverOption {
   value: string;
@@ -88,105 +90,120 @@ export const SelectPopover: React.FC<SelectPopoverProps> = ({
 
   const posClass = direction === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5";
   const alignClass = align === "right" ? "right-0" : "left-0";
+  const originClass = direction === "up"
+    ? (align === "right" ? "origin-bottom-right" : "origin-bottom-left")
+    : (align === "right" ? "origin-top-right" : "origin-top-left");
 
   return (
     <div ref={containerRef} className={`relative ${fullWidth ? "flex w-full" : "inline-flex"}`}>
-      <button
+      <motion.button
         type="button"
         title={title}
+        whileTap={{ scale: 0.97 }}
+        transition={SPRING_SNAPPY}
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition cursor-pointer select-none ${triggerClassName}`}
       >
         <span className="truncate">
           {renderTriggerLabel ? renderTriggerLabel(selected) : selected?.label || placeholder}
         </span>
-        <ChevronDown
-          className={`h-3 w-3 shrink-0 opacity-60 transition-transform ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-
-      {open && (
-        <div
-          className={`absolute ${posClass} ${alignClass} ${menuWidthClassName} z-50 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-2xl shadow-black/50`}
+        <motion.span
+          animate={{ rotate: open ? 180 : 0 }}
+          transition={SPRING_SNAPPY}
+          className="inline-flex shrink-0"
         >
-          {searchable && (
-            <div className="flex items-center gap-1.5 border-b border-[var(--border)] px-2.5 py-2">
-              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              <input
-                ref={searchRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={searchPlaceholder}
-                className="w-full bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
-              />
-            </div>
-          )}
+          <ChevronDown className="h-3 w-3 opacity-60" />
+        </motion.span>
+      </motion.button>
 
-          <div className="max-h-64 overflow-y-auto p-1">
-            {filtered.length === 0 ? (
-              <div className="px-2.5 py-3 text-center text-[11px] text-[var(--text-muted)]">
-                No matches
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: direction === "up" ? 6 : -6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: direction === "up" ? 4 : -4 }}
+            transition={SPRING_SNAPPY}
+            className={`absolute ${posClass} ${alignClass} ${originClass} ${menuWidthClassName} z-50 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-2xl shadow-black/50`}
+          >
+            {searchable && (
+              <div className="flex items-center gap-1.5 border-b border-[var(--border)] px-2.5 py-2">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <input
+                  ref={searchRef}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={searchPlaceholder}
+                  className="w-full bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-subtle)] outline-none"
+                />
               </div>
-            ) : (
-              filtered.map((opt) => {
-                const active = opt.value === value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onChange(opt.value);
-                      setOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                      active
-                        ? "bg-[var(--surface-hover)] text-[var(--text)]"
-                        : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="truncate font-medium"
-                          style={opt.accentColor ? { color: opt.accentColor } : undefined}
-                        >
-                          {opt.label}
-                        </span>
-                        {opt.badges && opt.badges.length > 0 && (
-                          <span className="flex items-center gap-1 shrink-0">
-                            {opt.badges.map((b) => (
-                              <span
-                                key={b}
-                                className={`rounded px-1 py-0.2 text-[9px] font-mono font-semibold uppercase tracking-wide border ${
-                                  b === "ULTRA"
-                                    ? "border-[var(--accent-amber)]/40 bg-[var(--accent-amber)]/10 text-[var(--accent-amber)]"
-                                    : b === "PRO"
-                                      ? "border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]"
-                                      : b === "BYOK"
-                                        ? "border-[var(--success)]/40 bg-[var(--success)]/10 text-[var(--success)]"
-                                        : "border-[var(--border-strong)] bg-[var(--bg)] text-[var(--text-muted)]"
-                                }`}
-                              >
-                                {b}
-                              </span>
-                            ))}
+            )}
+
+            <div className="max-h-64 overflow-y-auto p-1">
+              {filtered.length === 0 ? (
+                <div className="px-2.5 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                  No matches
+                </div>
+              ) : (
+                filtered.map((opt) => {
+                  const active = opt.value === value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                        active
+                          ? "bg-[var(--surface-hover)] text-[var(--text)]"
+                          : "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="truncate font-medium"
+                            style={opt.accentColor ? { color: opt.accentColor } : undefined}
+                          >
+                            {opt.label}
                           </span>
+                          {opt.badges && opt.badges.length > 0 && (
+                            <span className="flex items-center gap-1 shrink-0">
+                              {opt.badges.map((b) => (
+                                <span
+                                  key={b}
+                                  className={`rounded px-1 py-0.2 text-[9px] font-mono font-semibold uppercase tracking-wide border ${
+                                    b === "ULTRA"
+                                      ? "border-[var(--accent-amber)]/40 bg-[var(--accent-amber)]/10 text-[var(--accent-amber)]"
+                                      : b === "PRO"
+                                        ? "border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)]"
+                                        : b === "BYOK"
+                                          ? "border-[var(--success)]/40 bg-[var(--success)]/10 text-[var(--success)]"
+                                          : "border-[var(--border-strong)] bg-[var(--bg)] text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  {b}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </div>
+                        {opt.description && (
+                          <div className="truncate text-[10px] text-[var(--text-subtle)]">
+                            {opt.description}
+                          </div>
                         )}
                       </div>
-                      {opt.description && (
-                        <div className="truncate text-[10px] text-[var(--text-subtle)]">
-                          {opt.description}
-                        </div>
-                      )}
-                    </div>
-                    {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text)]" />}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
+                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text)]" />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

@@ -9,8 +9,16 @@ import {
 import { ipc } from "../lib/ipc";
 import { checkForUpdates, downloadAndInstallUpdate, formatBytes } from "../lib/updater";
 import { useAppStore } from "../store/appStore";
+import { motion } from "motion/react";
 import { SelectPopover } from "./Dropdown";
 import { OpenmiGlyph } from "./OpenmiWordmark";
+import {
+  RollingNumber,
+  SPRING_SNAPPY,
+  SharedPill,
+  StaggerGroup,
+  StaggerItem,
+} from "./Motion";
 
 export const SettingsView: React.FC = () => {
   const {
@@ -214,20 +222,29 @@ export const SettingsView: React.FC = () => {
             <Palette className="h-3.5 w-3.5" /> Theme Mode
           </h3>
           <div className="inline-flex flex-wrap gap-1.5">
-            {THEME_MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => updatePrefs({ themeMode: m.id as ThemeMode })}
-                className={`rounded-md border px-3 py-1.5 font-medium transition cursor-pointer ${
-                  themeMode === m.id
-                    ? "border-[var(--border-strong)] bg-[var(--primary)] text-[var(--primary-fg)]"
-                    : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
+            {THEME_MODES.map((m) => {
+              const active = themeMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => updatePrefs({ themeMode: m.id as ThemeMode })}
+                  className={`relative rounded-md border px-3 py-1.5 font-medium transition cursor-pointer ${
+                    active
+                      ? "border-[var(--border-strong)] text-[var(--primary-fg)]"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {active && (
+                    <SharedPill
+                      layoutId="settings-theme-mode"
+                      className="absolute inset-0 rounded-[5px] bg-[var(--primary)]"
+                    />
+                  )}
+                  <span className="relative z-10">{m.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -242,56 +259,60 @@ export const SettingsView: React.FC = () => {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+          <StaggerGroup className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
             {BUILTIN_PALETTES.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => updatePrefs({ paletteId: p.id })}
-                className={`flex items-center gap-2 rounded-md border px-2.5 py-2 transition cursor-pointer ${
-                  paletteId === p.id
-                    ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text)]"
-                    : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
-                }`}
-              >
-                <span
-                  className="h-3.5 w-3.5 rounded-full shrink-0 border border-white/15"
-                  style={{ backgroundColor: p.swatch }}
-                />
-                <span className="truncate font-medium">{p.label}</span>
-              </button>
+              <StaggerItem key={p.id}>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.95 }}
+                  transition={SPRING_SNAPPY}
+                  onClick={() => updatePrefs({ paletteId: p.id })}
+                  className={`relative flex w-full items-center gap-2 rounded-md border px-2.5 py-2 transition cursor-pointer ${
+                    paletteId === p.id
+                      ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <span
+                    className="h-3.5 w-3.5 rounded-full shrink-0 border border-white/15"
+                    style={{ backgroundColor: p.swatch }}
+                  />
+                  <span className="truncate font-medium">{p.label}</span>
+                </motion.button>
+              </StaggerItem>
             ))}
 
             {customPalettes.map((cp) => (
-              <div
-                key={cp.id}
-                onClick={() => updatePrefs({ paletteId: cp.id })}
-                className={`flex items-center justify-between gap-1 rounded-md border px-2.5 py-2 cursor-pointer transition ${
-                  paletteId === cp.id
-                    ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text)]"
-                    : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className="h-3.5 w-3.5 rounded-full shrink-0"
-                    style={{ backgroundColor: `oklch(68% ${cp.chroma} ${cp.hue})` }}
-                  />
-                  <span className="truncate">{cp.label}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    deleteCustomPalette(cp.id);
-                  }}
-                  className="text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+              <StaggerItem key={cp.id}>
+                <div
+                  onClick={() => updatePrefs({ paletteId: cp.id })}
+                  className={`flex items-center justify-between gap-1 rounded-md border px-2.5 py-2 cursor-pointer transition ${
+                    paletteId === cp.id
+                      ? "border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
                 >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="h-3.5 w-3.5 rounded-full shrink-0"
+                      style={{ backgroundColor: `oklch(68% ${cp.chroma} ${cp.hue})` }}
+                    />
+                    <span className="truncate">{cp.label}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteCustomPalette(cp.id);
+                    }}
+                    className="text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </StaggerItem>
             ))}
-          </div>
+          </StaggerGroup>
 
           {/* OKLCH Palette Maker */}
           <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-3">
@@ -305,7 +326,7 @@ export const SettingsView: React.FC = () => {
               />
               <label className="space-y-1">
                 <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  Hue: {makerHue}°
+                  Hue: <RollingNumber value={`${makerHue}°`} />
                 </span>
                 <input
                   type="range"
@@ -318,7 +339,7 @@ export const SettingsView: React.FC = () => {
               </label>
               <label className="space-y-1">
                 <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  Chroma: {makerChroma.toFixed(2)}
+                  Chroma: <RollingNumber value={makerChroma.toFixed(2)} />
                 </span>
                 <input
                   type="range"
@@ -330,8 +351,10 @@ export const SettingsView: React.FC = () => {
                   className="w-full accent-[var(--accent)]"
                 />
               </label>
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
                 onClick={() =>
                   addCustomPalette({
                     id: `custom-${Date.now()}`,
@@ -343,7 +366,7 @@ export const SettingsView: React.FC = () => {
                 className="flex items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-2 font-medium text-[var(--primary-fg)] hover:opacity-90 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" /> Save & Apply
-              </button>
+              </motion.button>
             </div>
             <div className="flex items-center gap-2">
               <span
@@ -374,7 +397,10 @@ export const SettingsView: React.FC = () => {
 
           <div>
             <label className="block font-medium text-[var(--text)] mb-1.5">
-              UI Scale <span className="font-mono text-[var(--text-muted)]">({Math.round(uiScale * 100)}%)</span>
+              UI Scale{" "}
+              <span className="font-mono text-[var(--text-muted)]">
+                (<RollingNumber value={`${Math.round(uiScale * 100)}%`} />)
+              </span>
             </label>
             <input
               type="range"
