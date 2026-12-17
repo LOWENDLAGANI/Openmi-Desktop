@@ -375,13 +375,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
       if (evType === "token" || evType === "text_delta" || evType === "assistant_delta") {
         const delta = String(ev.text ?? ev.delta ?? ev.content ?? "");
         setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + delta } : m)),
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, content: m.content + delta, queueNote: undefined } : m,
+          ),
         );
       } else if (evType === "thinking_delta" || evType === "reasoning_delta") {
         const delta = String(ev.text ?? ev.delta ?? "");
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId ? { ...m, thinking: (m.thinking || "") + delta } : m,
+            m.id === assistantId
+              ? { ...m, thinking: (m.thinking || "") + delta, queueNote: undefined }
+              : m,
           ),
         );
       } else if (evType === "failover") {
@@ -392,6 +396,22 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantId ? { ...m, failoverNote: note } : m)),
         );
+      } else if (evType === "queue_status") {
+        const status = String(ev.status ?? "");
+        if (status === "waiting") {
+          const pos = Number(ev.position ?? 1);
+          const eta = Number(ev.estimated_wait_sec ?? 5);
+          const rawTier = String(ev.tier ?? "free").toLowerCase();
+          const tierLabel = rawTier === "ultra" ? "Ultra" : rawTier === "paid" ? "Paid" : "Free";
+          const note = `Queued (#${pos}) · Est. ~${eta}s · Priority: ${tierLabel}`;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, queueNote: note } : m)),
+          );
+        } else {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, queueNote: undefined } : m)),
+          );
+        }
       } else if (evType === "tool_started" || evType === "tool_call") {
         const toolItem: ToolRunItem = {
           id: String(ev.call_id ?? ev.id ?? crypto.randomUUID()),
@@ -969,6 +989,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ onRunInTerminal }) => {
 
                   return (
                     <div key={msg.id} className="space-y-3">
+                      {msg.queueNote && isRunningTurn && (
+                        <div className="inline-flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] text-sky-300">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>{msg.queueNote}</span>
+                        </div>
+                      )}
                       {msg.failoverNote && (
                         <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
                           <span>⚡</span>

@@ -49,6 +49,7 @@ export interface ChatMessage {
   content: string;
   thinking?: string;
   failoverNote?: string;
+  queueNote?: string;
   tools?: ToolRunItem[];
   attachments?: { name: string; mimeType: string; previewUrl?: string }[];
   createdAt: number;

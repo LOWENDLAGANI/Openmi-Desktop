@@ -20,10 +20,10 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
-openmi-checkpoints = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "55af48c313dc7f30d3b569649a5dcd068cf24f67" }
-openmi-client = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "55af48c313dc7f30d3b569649a5dcd068cf24f67" }
-openmi-core = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "55af48c313dc7f30d3b569649a5dcd068cf24f67" }
-openmi-platform = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "55af48c313dc7f30d3b569649a5dcd068cf24f67" }
+openmi-checkpoints = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "ec994f94c72ce67ba4ba64dc9c3247fd8bb7e211" }
+openmi-client = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "ec994f94c72ce67ba4ba64dc9c3247fd8bb7e211" }
+openmi-core = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "ec994f94c72ce67ba4ba64dc9c3247fd8bb7e211" }
+openmi-platform = { git = "https://github.com/LOWENDLAGANI/Openmi-cli.git", rev = "ec994f94c72ce67ba4ba64dc9c3247fd8bb7e211" }
 opener = "0.9"
 portable-pty = "0.9"
 rand = "0.8"
