@@ -125,12 +125,12 @@ interface RollingDigitProps {
 
 const RollingDigit: React.FC<RollingDigitProps> = ({ digit }) => (
   <span
-    className="relative inline-flex h-[1.15em] overflow-hidden align-bottom"
+    className="relative inline-block h-[1.15em] leading-[1.15em] overflow-hidden align-top"
     aria-hidden="true"
   >
     <motion.span
       className="flex flex-col leading-[1.15em]"
-      animate={{ y: `${-digit * 10}%` }}
+      animate={{ y: `${-digit * 1.15}em` }}
       transition={{
         type: "spring",
         stiffness: 340,
@@ -139,7 +139,7 @@ const RollingDigit: React.FC<RollingDigitProps> = ({ digit }) => (
       }}
     >
       {DIGIT_REEL.map((d) => (
-        <span key={d} className="inline-block h-[1.15em] leading-[1.15em]">
+        <span key={d} className="block h-[1.15em] leading-[1.15em] shrink-0 text-center">
           {d}
         </span>
       ))}
@@ -175,14 +175,14 @@ export const RollingNumber: React.FC<RollingNumberProps> = ({
 
   return (
     <span
-      className={`inline-flex items-baseline tabular-nums ${className}`}
+      className={`inline-flex items-center leading-[1.15em] tabular-nums ${className}`}
       aria-label={text}
     >
       {keyed.map(({ ch, key, isDigit }) =>
         isDigit ? (
           <RollingDigit key={key} digit={Number(ch)} />
         ) : (
-          <span key={key} className="inline-block whitespace-pre" aria-hidden="true">
+          <span key={key} className="inline-block h-[1.15em] leading-[1.15em] whitespace-pre" aria-hidden="true">
             {ch}
           </span>
         ),
