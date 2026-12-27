@@ -143,7 +143,16 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
     case 'turn/completed': {
       return turns.map((turn) =>
         turn.turnId === event.turnId
-          ? { ...turn, status: event.status, error: event.error }
+          ? {
+              ...turn,
+              status: event.status,
+              error: event.error,
+              items: turn.items.map((item) =>
+                item.status === 'running'
+                  ? { ...item, status: event.status === 'error' ? 'error' : 'done' }
+                  : item
+              ),
+            }
           : turn
       );
     }

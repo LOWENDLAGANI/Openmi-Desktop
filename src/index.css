@@ -58,3 +58,96 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(236, 72, 153, 0.45);
 }
+
+/* Openmi Dark Syntax Highlighting (highlight.js) */
+.hljs {
+  color: #e4e4e7;
+  background: transparent;
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: #71717a;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #f472b6;
+}
+
+.hljs-literal,
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable.constant_ {
+  color: #fcd34d;
+}
+
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp,
+.hljs-template-variable {
+  color: #6ee7b7;
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section,
+.hljs-selector-id {
+  color: #93c5fd;
+}
+
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title,
+.hljs-built_in,
+.hljs-builtin-name {
+  color: #67e8f9;
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-variable,
+.hljs-params {
+  color: #d8b4fe;
+}
+
+.hljs-tag,
+.hljs-name {
+  color: #f472b6;
+}
+
+.hljs-meta,
+.hljs-meta .hljs-keyword {
+  color: #c084fc;
+}
+
+.hljs-addition {
+  color: #6ee7b7;
+  background-color: rgba(16, 185, 129, 0.12);
+}
+
+.hljs-deletion {
+  color: #fda4af;
+  background-color: rgba(244, 63, 94, 0.12);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}
+
+/* Ensure first/last markdown children never leave awkward vertical gaps */
+.openmi-markdown > :first-child {
+  margin-top: 0;
+}
+
+.openmi-markdown > :last-child {
+  margin-bottom: 0;
+}

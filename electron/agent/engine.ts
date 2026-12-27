@@ -216,6 +216,7 @@ export class OpenmiAgentEngine {
       `Current PathGuard permission mode: ${guard.permissionMode}`,
       `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command) to inspect and modify files directly inside the workspace.`,
       `Always read files before editing them. Keep edits minimal and accurate. Never attempt to access files outside the workspace root.`,
+      `Format responses in clean GitHub-Flavored Markdown. Always include the language identifier on fenced code blocks (e.g. \`\`\`ts, \`\`\`bash, \`\`\`json) and use concise headings, bullet lists, and tables when presenting structured information.`,
       instructions,
     ]
       .filter(Boolean)
@@ -258,87 +259,92 @@ export class OpenmiAgentEngine {
         let thoughtItemId: string | null = null;
         let assistantItemId: string | null = null;
 
-        const stepResult = await streamLlmStep({
-          source,
-          model,
-          provider,
-          cloudClient: this.cloudClient,
-          messages: history,
-          extraTools: this.mcpManager.getToolDefinitions(),
-          callbacks: {
-            signal: turn.abortController.signal,
-            onThinkingDelta: (chunk) => {
-              if (!thoughtItemId) {
-                thoughtItemId = `item_thought_${Date.now()}_${step}`;
+        let stepResult;
+        try {
+          stepResult = await streamLlmStep({
+            source,
+            model,
+            provider,
+            cloudClient: this.cloudClient,
+            messages: history,
+            extraTools: this.mcpManager.getToolDefinitions(),
+            callbacks: {
+              signal: turn.abortController.signal,
+              onThinkingDelta: (chunk) => {
+                if (!thoughtItemId) {
+                  thoughtItemId = `item_thought_${Date.now()}_${step}`;
+                  this.emit({
+                    type: 'item/started',
+                    sessionId: turn.sessionId,
+                    turnId: turn.turnId,
+                    itemId: thoughtItemId,
+                    itemType: 'thought',
+                    label: 'Reasoning',
+                    timestamp: new Date().toISOString(),
+                  });
+                }
                 this.emit({
-                  type: 'item/started',
+                  type: 'item/delta',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
                   itemId: thoughtItemId,
-                  itemType: 'thought',
-                  label: 'Reasoning',
-                  timestamp: new Date().toISOString(),
+                  chunk,
                 });
-              }
-              this.emit({
-                type: 'item/delta',
-                sessionId: turn.sessionId,
-                turnId: turn.turnId,
-                itemId: thoughtItemId,
-                chunk,
-              });
-            },
-            onTextDelta: (chunk) => {
-              if (thoughtItemId) {
+              },
+              onTextDelta: (chunk) => {
+                if (thoughtItemId) {
+                  this.emit({
+                    type: 'item/completed',
+                    sessionId: turn.sessionId,
+                    turnId: turn.turnId,
+                    itemId: thoughtItemId,
+                    status: 'done',
+                  });
+                  thoughtItemId = null;
+                }
+                if (!assistantItemId) {
+                  assistantItemId = `item_msg_${Date.now()}_${step}`;
+                  this.emit({
+                    type: 'item/started',
+                    sessionId: turn.sessionId,
+                    turnId: turn.turnId,
+                    itemId: assistantItemId,
+                    itemType: 'assistant',
+                    label: 'Openmi',
+                    timestamp: new Date().toISOString(),
+                  });
+                }
                 this.emit({
-                  type: 'item/completed',
-                  sessionId: turn.sessionId,
-                  turnId: turn.turnId,
-                  itemId: thoughtItemId,
-                  status: 'done',
-                });
-                thoughtItemId = null;
-              }
-              if (!assistantItemId) {
-                assistantItemId = `item_msg_${Date.now()}_${step}`;
-                this.emit({
-                  type: 'item/started',
+                  type: 'item/delta',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
                   itemId: assistantItemId,
-                  itemType: 'assistant',
-                  label: 'Openmi',
-                  timestamp: new Date().toISOString(),
+                  chunk,
                 });
-              }
-              this.emit({
-                type: 'item/delta',
-                sessionId: turn.sessionId,
-                turnId: turn.turnId,
-                itemId: assistantItemId,
-                chunk,
-              });
+              },
             },
-          },
-        });
-
-        if (thoughtItemId) {
-          this.emit({
-            type: 'item/completed',
-            sessionId: turn.sessionId,
-            turnId: turn.turnId,
-            itemId: thoughtItemId,
-            status: 'done',
           });
-        }
-        if (assistantItemId) {
-          this.emit({
-            type: 'item/completed',
-            sessionId: turn.sessionId,
-            turnId: turn.turnId,
-            itemId: assistantItemId,
-            status: 'done',
-          });
+        } finally {
+          if (thoughtItemId) {
+            this.emit({
+              type: 'item/completed',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              itemId: thoughtItemId,
+              status: 'done',
+            });
+            thoughtItemId = null;
+          }
+          if (assistantItemId) {
+            this.emit({
+              type: 'item/completed',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              itemId: assistantItemId,
+              status: 'done',
+            });
+            assistantItemId = null;
+          }
         }
 
         // Record assistant step in conversation history

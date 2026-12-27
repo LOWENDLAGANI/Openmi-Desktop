@@ -1,9 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ArrowDown,
   Brain,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   FileCode2,
   FilePenLine,
   FileX2,
@@ -26,6 +29,7 @@ import {
   staggerItem,
 } from '../lib/motion';
 import { DiffCard } from './DiffCard';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { OpenmiLogo } from './OpenmiLogo';
 
 interface ActionFeedProps {
@@ -36,38 +40,83 @@ interface ActionFeedProps {
   onQuickPrompt: (prompt: string) => void;
 }
 
+const CopyButton: React.FC<{ text: string; label?: string; className?: string }> = ({
+  text,
+  label = 'Copy',
+  className = '',
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => void handleCopy(e)}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors ${className}`}
+    >
+      {copied ? (
+        <>
+          <Check className="w-3 h-3 text-emerald-400" />
+          <span className="text-emerald-300">Copied</span>
+        </>
+      ) : (
+        <>
+          <Copy className="w-3 h-3" />
+          <span>{label}</span>
+        </>
+      )}
+    </button>
+  );
+};
+
 const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
   const [expanded, setExpanded] = useState(
     item.itemType === 'command' || item.itemType === 'file_edit' || item.itemType === 'file_delete'
   );
 
   if (item.itemType === 'assistant') {
+    if (item.status !== 'running' && !item.content.trim()) {
+      return null;
+    }
+
     return (
       <motion.div
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={SPRING_SMOOTH}
-        className="py-1.5 text-[13.5px] leading-6 text-zinc-100 whitespace-pre-wrap break-words"
+        className="group relative py-1.5 min-w-0"
       >
-        {item.content}
-        {item.status === 'running' && (
-          <motion.span
-            animate={{ opacity: [1, 0.25, 1] }}
-            transition={{ duration: 0.9, repeat: Infinity, ease: 'easeInOut' }}
-            className="inline-block w-1.5 h-4 ml-1 align-middle bg-pink-500 rounded-sm"
-          />
+        <MarkdownRenderer content={item.content} streaming={item.status === 'running'} />
+        {item.status !== 'running' && item.content.trim() && (
+          <div className="mt-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <CopyButton text={item.content} label="Copy response" />
+          </div>
         )}
       </motion.div>
     );
   }
 
   if (item.itemType === 'thought') {
+    if (item.status !== 'running' && !item.content.trim()) {
+      return null;
+    }
+
     return (
       <motion.div
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={SPRING_SMOOTH}
-        className="my-1.5 rounded-lg border border-white/[0.06] bg-[#111114]/70 overflow-hidden"
+        className="my-1.5 rounded-lg border border-white/[0.06] bg-[#111114]/75 overflow-hidden"
       >
         <button
           type="button"
@@ -81,9 +130,13 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
           >
             <ChevronRight className="w-3.5 h-3.5" />
           </motion.span>
-          <Brain className="w-3.5 h-3.5 text-purple-400" />
-          <span>Reasoning</span>
-          {item.status === 'running' && <Loader2 className="w-3 h-3 animate-spin text-purple-400 ml-auto" />}
+          <Brain className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+          <span className="font-medium text-zinc-300">
+            {item.status === 'running' ? 'Thinking…' : 'Reasoning'}
+          </span>
+          {item.status === 'running' && (
+            <Loader2 className="w-3 h-3 animate-spin text-purple-400 ml-auto shrink-0" />
+          )}
         </button>
         <AnimatePresence initial={false}>
           {expanded && item.content && (
@@ -94,8 +147,12 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
               transition={TWEEN_COLLAPSE}
               className="overflow-hidden"
             >
-              <div className="px-3 pb-2.5 pt-1 text-xs text-zinc-400 whitespace-pre-wrap leading-relaxed border-t border-white/[0.05]">
-                {item.content}
+              <div className="px-3.5 pb-3 pt-2 max-h-72 overflow-y-auto border-t border-white/[0.05] bg-[#0D0D10]/60">
+                <MarkdownRenderer
+                  content={item.content}
+                  compact
+                  streaming={item.status === 'running'}
+                />
               </div>
             </motion.div>
           )}
@@ -105,11 +162,11 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
   }
 
   const iconMap = {
-    file_read: <FileCode2 className="w-3.5 h-3.5 text-zinc-400" />,
-    file_edit: <FilePenLine className="w-3.5 h-3.5 text-pink-400" />,
-    file_delete: <FileX2 className="w-3.5 h-3.5 text-rose-400" />,
-    command: <Terminal className="w-3.5 h-3.5 text-purple-400" />,
-    mcp_tool: <Wrench className="w-3.5 h-3.5 text-purple-300" />,
+    file_read: <FileCode2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />,
+    file_edit: <FilePenLine className="w-3.5 h-3.5 text-pink-400 shrink-0" />,
+    file_delete: <FileX2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />,
+    command: <Terminal className="w-3.5 h-3.5 text-purple-400 shrink-0" />,
+    mcp_tool: <Wrench className="w-3.5 h-3.5 text-purple-300 shrink-0" />,
   };
 
   const statusBadge =
@@ -130,7 +187,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
       initial={{ opacity: 0, y: 8, scale: 0.99 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={SPRING_SMOOTH}
-      className="my-1.5"
+      className="my-1.5 min-w-0"
     >
       <div className="rounded-lg border border-white/[0.07] bg-[#111114] overflow-hidden">
         <button
@@ -169,9 +226,14 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
               transition={TWEEN_COLLAPSE}
               className="overflow-hidden"
             >
-              <pre className="m-0 px-3 py-2 border-t border-white/[0.06] bg-[#09090B] font-mono-code text-[11.5px] leading-5 text-zinc-300 max-h-60 overflow-auto whitespace-pre-wrap break-words">
-                {item.content}
-              </pre>
+              <div className="relative group/output border-t border-white/[0.06] bg-[#09090B]">
+                <div className="absolute top-1.5 right-2 z-10 opacity-0 group-hover/output:opacity-100 transition-opacity">
+                  <CopyButton text={item.content} className="bg-[#121216]/90 border border-white/[0.08]" />
+                </div>
+                <pre className="m-0 px-3 py-2 font-mono-code text-[11.5px] leading-5 text-zinc-300 max-h-60 overflow-auto whitespace-pre-wrap break-words select-text">
+                  {item.content}
+                </pre>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
@@ -189,10 +251,39 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
   onUndoCheckpoint,
   onQuickPrompt,
 }) => {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    setShowJumpToBottom(!nearBottom);
+  }, []);
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    isNearBottomRef.current = true;
+    setShowJumpToBottom(false);
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+  }, []);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = scrollContainerRef.current;
+    if (!el || !isNearBottomRef.current) return;
+    // Use instant scroll during active streaming to prevent smooth-scroll jank
+    const hasRunning = turns.some((t) => t.status === 'running');
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: hasRunning ? 'auto' : 'smooth',
+    });
   }, [turns]);
 
   if (!workspace) {
@@ -308,86 +399,121 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6">
-      {turns.map((turn) => (
-        <motion.div
-          key={turn.turnId}
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={SPRING_SMOOTH}
-          className="max-w-4xl mx-auto space-y-3"
-        >
-          {/* User Prompt Bubble */}
-          <div className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#111114] px-4 py-3">
-            <div className="text-[13.5px] text-zinc-100 whitespace-pre-wrap leading-relaxed">
-              {turn.prompt}
+    <div className="relative flex-1 min-h-0 flex flex-col">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6"
+      >
+        {turns.map((turn) => (
+          <motion.div
+            key={turn.turnId}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={SPRING_SMOOTH}
+            className="max-w-4xl mx-auto space-y-3 min-w-0"
+          >
+            {/* User Prompt Bubble */}
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#111114] px-4 py-3">
+              <div className="text-[13.5px] text-zinc-100 whitespace-pre-wrap break-words min-w-0 leading-relaxed select-text">
+                {turn.prompt}
+              </div>
+              <span className="text-[10px] font-mono-code text-zinc-500 shrink-0 pt-0.5">
+                {turn.model}
+              </span>
             </div>
-            <span className="text-[10px] font-mono-code text-zinc-500 shrink-0 pt-0.5">
-              {turn.model}
-            </span>
-          </div>
 
-          {/* Streaming Action Items */}
-          <div className="pl-1 space-y-1.5">
-            {turn.items.map((item) => (
-              <ItemCard key={item.itemId} item={item} />
-            ))}
-          </div>
+            {/* Streaming Action Items */}
+            <div className="pl-1 space-y-2 min-w-0">
+              {turn.items.map((item) => (
+                <ItemCard key={item.itemId} item={item} />
+              ))}
 
-          {/* Turn Status & Inline Checkpoints */}
-          <AnimatePresence>
-            {turn.status === 'paused' && (
+              {turn.status === 'running' && turn.items.length === 0 && (
+                <motion.div
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={SPRING_SMOOTH}
+                  className="flex items-center gap-2 py-2 text-xs text-zinc-400"
+                >
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400 shrink-0" />
+                  <span>Openmi is thinking…</span>
+                </motion.div>
+              )}
+            </div>
+
+            {/* Turn Status & Inline Checkpoints */}
+            <AnimatePresence>
+              {turn.status === 'paused' && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={SPRING_SMOOTH}
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-purple-500/35 bg-purple-500/10 text-xs text-purple-200"
+                >
+                  <PauseCircle className="w-4 h-4 text-purple-400 shrink-0" />
+                  <span>
+                    Run paused for takeover. Type an instruction below to redirect, or click{' '}
+                    <strong>Resume</strong>.
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {turn.status === 'error' && turn.error && (
               <motion.div
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
                 transition={SPRING_SMOOTH}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg border border-purple-500/35 bg-purple-500/10 text-xs text-purple-200"
+                className="px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200 whitespace-pre-wrap break-words select-text"
               >
-                <PauseCircle className="w-4 h-4 text-purple-400 shrink-0" />
-                <span>
-                  Run paused for takeover. Type an instruction below to redirect, or click{' '}
-                  <strong>Resume</strong>.
-                </span>
+                {turn.error}
               </motion.div>
             )}
-          </AnimatePresence>
 
-          {turn.status === 'error' && turn.error && (
-            <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={SPRING_SMOOTH}
-              className="px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200"
-            >
-              {turn.error}
-            </motion.div>
-          )}
+            {turn.checkpoints.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {turn.checkpoints.map((cp) => (
+                  <motion.button
+                    key={cp.checkpointId}
+                    type="button"
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    whileHover={{ scale: 1.04 }}
+                    whileTap={{ scale: 0.95 }}
+                    transition={SPRING_SNAPPY}
+                    onClick={() => onUndoCheckpoint(cp.checkpointId)}
+                    title={`Restore exact bytes before: ${cp.summary}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] bg-[#111114] hover:bg-pink-500/15 border border-white/[0.08] hover:border-pink-500/40 text-zinc-300 hover:text-pink-200 transition-colors"
+                  >
+                    <History className="w-3 h-3 text-pink-400" />
+                    <span>/undo {cp.files[0]}</span>
+                  </motion.button>
+                ))}
+              </div>
+            )}
+          </motion.div>
+        ))}
+      </div>
 
-          {turn.checkpoints.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              {turn.checkpoints.map((cp) => (
-                <motion.button
-                  key={cp.checkpointId}
-                  type="button"
-                  initial={{ opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  whileHover={{ scale: 1.04 }}
-                  whileTap={{ scale: 0.95 }}
-                  transition={SPRING_SNAPPY}
-                  onClick={() => onUndoCheckpoint(cp.checkpointId)}
-                  title={`Restore exact bytes before: ${cp.summary}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] bg-[#111114] hover:bg-pink-500/15 border border-white/[0.08] hover:border-pink-500/40 text-zinc-300 hover:text-pink-200 transition-colors"
-                >
-                  <History className="w-3 h-3 text-pink-400" />
-                  <span>/undo {cp.files[0]}</span>
-                </motion.button>
-              ))}
-            </div>
-          )}
-        </motion.div>
-      ))}
-      <div ref={bottomRef} />
+      {/* Floating Jump-to-Latest Button when scrolled up */}
+      <AnimatePresence>
+        {showJumpToBottom && (
+          <motion.button
+            type="button"
+            initial={{ opacity: 0, y: 10, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.94 }}
+            transition={SPRING_SNAPPY}
+            onClick={() => scrollToBottom(true)}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-zinc-100 bg-[#16161B]/95 hover:bg-[#1E1E26] backdrop-blur-md border border-pink-500/35 shadow-[0_6px_24px_rgba(0,0,0,0.5)] transition-colors"
+          >
+            <ArrowDown className="w-3.5 h-3.5 text-pink-400" />
+            <span>Jump to latest</span>
+          </motion.button>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

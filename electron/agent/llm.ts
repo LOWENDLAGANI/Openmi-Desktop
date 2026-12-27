@@ -128,6 +128,17 @@ async function streamOpenmiCloud(
     const toolCalls: LlmToolCall[] = [];
     let handoffNext: string | null = null;
 
+    const thinkParser = new ThinkTagStreamParser(
+      (chunk) => {
+        thinking += chunk;
+        callbacks.onThinkingDelta(chunk);
+      },
+      (chunk) => {
+        text += chunk;
+        callbacks.onTextDelta(chunk);
+      }
+    );
+
     await consumeSseLines(res, callbacks.signal, (dataLine) => {
       if (dataLine === '[DONE]') return;
       let ev: Record<string, unknown>;
@@ -142,8 +153,7 @@ async function streamOpenmiCloud(
         thinking += ev.text;
         callbacks.onThinkingDelta(ev.text);
       } else if (type === 'text_delta' && typeof ev.text === 'string') {
-        text += ev.text;
-        callbacks.onTextDelta(ev.text);
+        thinkParser.push(ev.text);
       } else if (type === 'tool_call') {
         const id = String(ev.call_id ?? ev.id ?? `call_${Date.now()}_${toolCalls.length}`);
         const name = String(ev.tool_name ?? ev.name ?? '');
@@ -161,6 +171,8 @@ async function streamOpenmiCloud(
         throw new Error(String(ev.message ?? ev.code ?? 'Openmi Cloud stream error'));
       }
     });
+
+    thinkParser.flush();
 
     if (handoffNext) {
       queueTicket = handoffNext;
@@ -214,6 +226,17 @@ async function streamOpenAiCompatible(
   let thinking = '';
   const pendingCalls = new Map<number, { id: string; name: string; argsText: string }>();
 
+  const thinkParser = new ThinkTagStreamParser(
+    (chunk) => {
+      thinking += chunk;
+      callbacks.onThinkingDelta(chunk);
+    },
+    (chunk) => {
+      text += chunk;
+      callbacks.onTextDelta(chunk);
+    }
+  );
+
   await consumeSseLines(res, callbacks.signal, (dataLine) => {
     if (dataLine === '[DONE]') return;
     let parsed: Record<string, unknown>;
@@ -226,13 +249,18 @@ async function streamOpenAiCompatible(
     const choices = Array.isArray(parsed.choices) ? (parsed.choices as Array<Record<string, unknown>>) : [];
     const delta = (choices[0]?.delta ?? {}) as Record<string, unknown>;
 
-    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-      thinking += delta.reasoning_content;
-      callbacks.onThinkingDelta(delta.reasoning_content);
+    const reasoningChunk =
+      typeof delta.reasoning_content === 'string' && delta.reasoning_content
+        ? delta.reasoning_content
+        : typeof delta.reasoning === 'string' && delta.reasoning
+          ? delta.reasoning
+          : null;
+    if (reasoningChunk) {
+      thinking += reasoningChunk;
+      callbacks.onThinkingDelta(reasoningChunk);
     }
     if (typeof delta.content === 'string' && delta.content) {
-      text += delta.content;
-      callbacks.onTextDelta(delta.content);
+      thinkParser.push(delta.content);
     }
 
     if (Array.isArray(delta.tool_calls)) {
@@ -251,6 +279,8 @@ async function streamOpenAiCompatible(
       }
     }
   });
+
+  thinkParser.flush();
 
   const toolCalls: LlmToolCall[] = Array.from(pendingCalls.values())
     .filter((tc) => tc.name)
@@ -396,6 +426,15 @@ async function consumeSseLines(
   const decoder = new TextDecoder();
   let buffer = '';
 
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith(':')) return;
+    if (trimmed.startsWith('data:')) {
+      const payload = trimmed.slice(5).trim();
+      if (payload) onData(payload);
+    }
+  };
+
   try {
     while (true) {
       if (signal.aborted) break;
@@ -405,16 +444,129 @@ async function consumeSseLines(
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(':')) continue;
-        if (trimmed.startsWith('data:')) {
-          const payload = trimmed.slice(5).trim();
-          if (payload) onData(payload);
+        processLine(line);
+      }
+    }
+    if (!signal.aborted) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split(/\r?\n/)) {
+          processLine(line);
         }
       }
     }
   } finally {
     reader.releaseLock();
+  }
+}
+
+/**
+ * Streaming parser that splits inline <think>...</think> or <thinking>...</thinking>
+ * tags out of text deltas and routes them to the thinking callback, even when tags
+ * span multiple SSE chunk boundaries.
+ */
+class ThinkTagStreamParser {
+  private inThink = false;
+  private closeTag = '</think>';
+  private pending = '';
+  private trimLeadingNewlines = false;
+
+  constructor(
+    private readonly onThink: (chunk: string) => void,
+    private readonly onText: (chunk: string) => void
+  ) {}
+
+  push(chunk: string): void {
+    if (!chunk) return;
+    this.pending += chunk;
+    this.drain(false);
+  }
+
+  flush(): void {
+    this.drain(true);
+  }
+
+  private emitText(chunk: string): void {
+    if (!chunk) return;
+    if (this.trimLeadingNewlines) {
+      const stripped = chunk.replace(/^\s*\n+/, '');
+      if (!stripped) return;
+      this.trimLeadingNewlines = false;
+      this.onText(stripped);
+      return;
+    }
+    this.onText(chunk);
+  }
+
+  private drain(isFinal: boolean): void {
+    const openTags = ['<think>', '<thinking>'];
+    const maxOpenLen = 10; // '<thinking>'.length
+
+    while (this.pending.length > 0) {
+      if (!this.inThink) {
+        let bestIdx = -1;
+        let matchedTag = '';
+        for (const tag of openTags) {
+          const idx = this.pending.indexOf(tag);
+          if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+            bestIdx = idx;
+            matchedTag = tag;
+          }
+        }
+
+        if (bestIdx !== -1) {
+          if (bestIdx > 0) {
+            this.emitText(this.pending.slice(0, bestIdx));
+          }
+          this.pending = this.pending.slice(bestIdx + matchedTag.length);
+          this.inThink = true;
+          this.closeTag = matchedTag === '<thinking>' ? '</thinking>' : '</think>';
+          continue;
+        }
+
+        if (isFinal) {
+          this.emitText(this.pending);
+          this.pending = '';
+          return;
+        }
+
+        const safeLen = Math.max(0, this.pending.length - (maxOpenLen - 1));
+        if (safeLen > 0) {
+          const lastLt = this.pending.indexOf('<', safeLen);
+          const emitLen = lastLt === -1 ? this.pending.length : lastLt;
+          if (emitLen > 0) {
+            this.emitText(this.pending.slice(0, emitLen));
+            this.pending = this.pending.slice(emitLen);
+          }
+        }
+        return;
+      } else {
+        const closeIdx = this.pending.indexOf(this.closeTag);
+        if (closeIdx !== -1) {
+          if (closeIdx > 0) {
+            this.onThink(this.pending.slice(0, closeIdx));
+          }
+          this.pending = this.pending.slice(closeIdx + this.closeTag.length);
+          this.inThink = false;
+          this.trimLeadingNewlines = true;
+          continue;
+        }
+
+        if (isFinal) {
+          this.onThink(this.pending);
+          this.pending = '';
+          return;
+        }
+
+        const holdLen = this.closeTag.length - 1;
+        if (this.pending.length > holdLen) {
+          const emitLen = this.pending.length - holdLen;
+          this.onThink(this.pending.slice(0, emitLen));
+          this.pending = this.pending.slice(emitLen);
+        }
+        return;
+      }
+    }
   }
 }
 
