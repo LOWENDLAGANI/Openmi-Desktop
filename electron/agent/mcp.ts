@@ -90,7 +90,7 @@ class McpStdioClient {
       await this.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'openmi-desktop', version: '1.6.1' },
+        clientInfo: { name: 'openmi-desktop', version: '1.6.2' },
       });
 
       this.notify('notifications/initialized', {});
