@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   FolderOpen,
   Minus,
@@ -19,6 +20,7 @@ import type {
   PermissionMode,
   WorkspaceInfo,
 } from '../types/openmi';
+import { SPRING_SNAPPY } from '../lib/motion';
 import { OpenmiLogo } from './OpenmiLogo';
 
 interface TopBarProps {
@@ -84,14 +86,21 @@ export const TopBar: React.FC<TopBarProps> = ({
     <header className="h-12 shrink-0 bg-[#111114] border-b border-white/[0.08] flex items-center justify-between px-3 gap-2 app-drag select-none">
       {/* Left: Sidebar toggle, Logo & Workspace Picker */}
       <div className="flex items-center gap-2 min-w-0 app-no-drag">
-        <button
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.06 }}
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_SNAPPY}
           onClick={onToggleSidebar}
           title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
-          className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
+          className={`p-1.5 rounded-lg transition-colors ${
+            sidebarOpen
+              ? 'text-zinc-200 bg-white/[0.05]'
+              : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
+          }`}
         >
           <PanelLeft className="w-4 h-4" />
-        </button>
+        </motion.button>
 
         <div className="flex items-center gap-2 pr-1">
           <OpenmiLogo size={22} />
@@ -102,8 +111,11 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <div className="h-4 w-px bg-white/[0.08] mx-0.5" />
 
-        <button
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.97 }}
+          transition={SPRING_SNAPPY}
           onClick={onPickWorkspace}
           title={workspace ? workspace.path : 'Select workspace folder'}
           className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#09090B] hover:bg-[#17171C] border border-white/[0.08] hover:border-pink-500/35 text-xs text-zinc-200 max-w-[230px] transition-colors"
@@ -112,9 +124,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="truncate font-medium">
             {workspace ? workspace.name : 'Select Folder'}
           </span>
-        </button>
+        </motion.button>
 
-        {/* PathGuard Mode Pill */}
+        {/* PathGuard Mode Pill with Spring Sliding Indicator */}
         <div
           className="flex items-center p-0.5 rounded-lg bg-[#09090B] border border-white/[0.08]"
           title="PathGuard Permission Mode"
@@ -128,14 +140,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                 key={m.id}
                 type="button"
                 onClick={() => onChangePermissionMode(m.id)}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-all ${
-                  active
-                    ? 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-zinc-100 border border-pink-500/35'
-                    : 'text-zinc-500 hover:text-zinc-300 border border-transparent'
+                className={`relative flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                  active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                <Icon className={`w-3 h-3 ${active ? m.color : ''}`} />
-                <span className="hidden lg:inline">{m.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="topbar-mode-pill"
+                    transition={SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-md bg-gradient-to-r from-pink-500/20 to-purple-500/20 border border-pink-500/35"
+                  />
+                )}
+                <Icon className={`relative z-10 w-3 h-3 ${active ? m.color : ''}`} />
+                <span className="relative z-10 hidden lg:inline">{m.label}</span>
               </button>
             );
           })}
@@ -149,7 +166,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           value={currentModelValue}
           onChange={(e) => handleModelChange(e.target.value)}
           aria-label="Select model"
-          className="h-7 max-w-[210px] rounded-lg bg-[#09090B] border border-white/[0.08] hover:border-purple-500/40 focus:border-pink-500/60 focus:outline-none px-2 text-xs text-zinc-200 truncate"
+          className="h-7 max-w-[210px] rounded-lg bg-[#09090B] border border-white/[0.08] hover:border-purple-500/40 focus:border-pink-500/60 focus:outline-none px-2 text-xs text-zinc-200 truncate transition-colors"
         >
           <optgroup label="Openmi Cloud">
             {cloudModels.length > 0 ? (
@@ -177,39 +194,54 @@ export const TopBar: React.FC<TopBarProps> = ({
         </select>
 
         {/* Prominent Pause / Take Over Button */}
-        {isRunning && (
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onTogglePause}
-              className={`flex items-center gap-1.5 h-7 px-3 rounded-lg text-xs font-medium transition-all ${
-                isPaused
-                  ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white shadow-[0_0_16px_rgba(236,72,153,0.3)]'
-                  : 'bg-pink-500/15 hover:bg-pink-500/25 text-pink-200 border border-pink-500/40'
-              }`}
+        <AnimatePresence>
+          {isRunning && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, x: 8 }}
+              animate={{ opacity: 1, scale: 1, x: 0 }}
+              exit={{ opacity: 0, scale: 0.9, x: 8 }}
+              transition={SPRING_SNAPPY}
+              className="flex items-center gap-1.5"
             >
-              {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              <span>{isPaused ? 'Resume' : 'Pause / Take Over'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onCancelRun}
-              title="Stop run"
-              className="h-7 px-2 rounded-lg text-xs bg-white/[0.05] hover:bg-rose-500/20 text-zinc-300 hover:text-rose-200 border border-white/[0.08] transition-colors"
-            >
-              Stop
-            </button>
-          </div>
-        )}
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.96 }}
+                onClick={onTogglePause}
+                className={`flex items-center gap-1.5 h-7 px-3 rounded-lg text-xs font-medium transition-colors ${
+                  isPaused
+                    ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white shadow-[0_0_16px_rgba(236,72,153,0.3)]'
+                    : 'bg-pink-500/15 hover:bg-pink-500/25 text-pink-200 border border-pink-500/40'
+                }`}
+              >
+                {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{isPaused ? 'Resume' : 'Pause / Take Over'}</span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.95 }}
+                onClick={onCancelRun}
+                title="Stop run"
+                className="h-7 px-2 rounded-lg text-xs bg-white/[0.05] hover:bg-rose-500/20 text-zinc-300 hover:text-rose-200 border border-white/[0.08] transition-colors"
+              >
+                Stop
+              </motion.button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        <button
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.08, rotate: 24 }}
+          whileTap={{ scale: 0.92 }}
+          transition={SPRING_SNAPPY}
           onClick={onOpenSettings}
           title="Settings, BYOK & Openmi Cloud"
           className="p-1.5 rounded-lg text-zinc-400 hover:text-pink-300 hover:bg-white/[0.06] transition-colors"
         >
           <Settings className="w-4 h-4" />
-        </button>
+        </motion.button>
 
         {/* Frameless Window Controls */}
         <div className="h-4 w-px bg-white/[0.08] mx-0.5" />

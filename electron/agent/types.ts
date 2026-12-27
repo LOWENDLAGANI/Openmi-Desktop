@@ -156,6 +156,7 @@ export interface McpServerConfig {
 }
 
 export interface OpenmiConfig {
+  setupCompleted: boolean;
   activeSource: 'cloud' | 'byok';
   activeProvider: ByokProviderId;
   activeModel: string;

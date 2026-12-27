@@ -125,6 +125,9 @@ export class ConfigStore {
       const parsed = parseToml(raw) as Record<string, unknown>;
 
       const appSection = (parsed.app ?? {}) as Record<string, unknown>;
+      if (typeof appSection.setup_completed === 'boolean') {
+        base.setupCompleted = appSection.setup_completed;
+      }
       if (appSection.active_source === 'cloud' || appSection.active_source === 'byok') {
         base.activeSource = appSection.active_source;
       }
@@ -218,6 +221,7 @@ export class ConfigStore {
 
     const doc: Record<string, unknown> = {
       app: {
+        setup_completed: Boolean(config.setupCompleted),
         active_source: config.activeSource,
         active_provider: config.activeProvider,
         active_model: config.activeModel,
@@ -253,6 +257,7 @@ export class ConfigStore {
       providers[id] = { ...DEFAULT_PROVIDERS[id], models: [...DEFAULT_PROVIDERS[id].models] };
     }
     return {
+      setupCompleted: false,
       activeSource: 'cloud',
       activeProvider: 'openai',
       activeModel: 'openmi-default',

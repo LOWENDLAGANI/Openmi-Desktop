@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Cloud,
   ExternalLink,
@@ -8,6 +9,7 @@ import {
   RefreshCw,
   Save,
   Server,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import type {
   McpServerStatus,
   OpenmiConfig,
 } from '../types/openmi';
+import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -32,6 +35,7 @@ interface SettingsDrawerProps {
   onSaveConfig: (next: OpenmiConfig) => Promise<OpenmiConfig>;
   onRefreshCloud: () => Promise<void>;
   onToast: (msg: string) => void;
+  onRerunSetup: () => void;
 }
 
 function formatUnits(n: number): string {
@@ -51,6 +55,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onSaveConfig,
   onRefreshCloud,
   onToast,
+  onRerunSetup,
 }) => {
   const [tab, setTab] = useState<'cloud' | 'byok' | 'mcp'>('byok');
   const [draft, setDraft] = useState<OpenmiConfig | null>(config);
@@ -93,13 +98,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   }, [config, open]);
 
-  if (!open || !draft) return null;
+  const activeProv = draft?.providers[selectedProvider];
 
-  const activeProv = draft.providers[selectedProvider];
-
-  const updateProviderField = <K extends keyof typeof activeProv>(
+  const updateProviderField = <K extends keyof NonNullable<typeof activeProv>>(
     key: K,
-    val: (typeof activeProv)[K]
+    val: NonNullable<typeof activeProv>[K]
   ) => {
     setDraft((prev) => {
       if (!prev) return prev;
@@ -117,6 +120,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   };
 
   const handleSaveByok = async (activateThis = false) => {
+    if (!draft) return;
     const next: OpenmiConfig = {
       ...draft,
       ...(activateThis
@@ -212,7 +216,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   };
 
   const handleAddMcp = async () => {
-    if (!mcpName.trim() || !mcpCommand.trim()) return;
+    if (!draft || !mcpName.trim() || !mcpCommand.trim()) return;
     const entry: McpServerConfig = {
       id: mcpName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_'),
       name: mcpName.trim(),
@@ -240,6 +244,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   };
 
   const handleDeleteMcp = async (id: string) => {
+    if (!draft) return;
     const next: OpenmiConfig = {
       ...draft,
       mcpServers: draft.mcpServers.filter((s) => s.id !== id),
@@ -262,49 +267,74 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-[2px]">
-      <div className="w-full max-w-lg h-full bg-[#111114] border-l border-white/[0.08] flex flex-col shadow-2xl">
-        {/* Header */}
-        <div className="h-12 px-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
-          <span className="text-sm font-semibold text-zinc-100">Settings, BYOK & Cloud</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+    <AnimatePresence>
+      {open && draft && activeProv && (
+        <motion.div
+          key="settings-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+          onClick={onClose}
+          className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-[2px]"
+        >
+          <motion.div
+            key="settings-panel"
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%', transition: { duration: 0.2, ease: EASE_OUT_EXPO } }}
+            transition={SPRING_SMOOTH}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg h-full bg-[#111114] border-l border-white/[0.08] flex flex-col shadow-2xl"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Tabs */}
-        <div className="px-4 pt-3 pb-2 flex items-center gap-1.5 border-b border-white/[0.06]">
-          {[
-            { id: 'byok' as const, label: 'Local BYOK', icon: KeyRound },
-            { id: 'cloud' as const, label: 'Openmi Cloud', icon: Cloud },
-            { id: 'mcp' as const, label: 'MCP Servers', icon: Server },
-          ].map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
+            {/* Header */}
+            <div className="h-12 px-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
+              <span className="text-sm font-semibold text-zinc-100">Settings, BYOK & Cloud</span>
+              <motion.button
                 type="button"
-                onClick={() => setTab(t.id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                  active
-                    ? 'bg-gradient-to-r from-pink-500/20 to-purple-500/20 text-zinc-100 border border-pink-500/35'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04] border border-transparent'
-                }`}
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.92 }}
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
               >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
+                <X className="w-4 h-4" />
+              </motion.button>
+            </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {/* Tabs */}
+            <div className="px-4 pt-3 pb-2 flex items-center gap-1.5 border-b border-white/[0.06]">
+              {[
+                { id: 'byok' as const, label: 'Local BYOK', icon: KeyRound },
+                { id: 'cloud' as const, label: 'Openmi Cloud', icon: Cloud },
+                { id: 'mcp' as const, label: 'MCP Servers', icon: Server },
+              ].map((t) => {
+                const Icon = t.icon;
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTab(t.id)}
+                    className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      active ? 'text-zinc-100' : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="settings-tab-pill"
+                        transition={SPRING_SNAPPY}
+                        className="absolute inset-0 rounded-lg bg-gradient-to-r from-pink-500/20 to-purple-500/20 border border-pink-500/35"
+                      />
+                    )}
+                    <Icon className="relative z-10 w-3.5 h-3.5" />
+                    <span className="relative z-10">{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {tab === 'byok' && (
             <>
               <div className="text-[11px] font-mono-code text-zinc-500 bg-[#09090B] border border-white/[0.06] rounded-lg px-3 py-2">
@@ -867,8 +897,26 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+            </div>
+
+            {/* Footer with Re-run Setup Wizard */}
+            <div className="px-4 py-3 border-t border-white/[0.08] bg-[#0D0D10] flex items-center justify-between shrink-0">
+              <span className="text-[11px] text-zinc-500">Need to reconfigure onboarding?</span>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.96 }}
+                transition={SPRING_SNAPPY}
+                onClick={onRerunSetup}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-pink-200 bg-pink-500/12 hover:bg-pink-500/20 border border-pink-500/30 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-pink-400" />
+                Re-run Setup
+              </motion.button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };
