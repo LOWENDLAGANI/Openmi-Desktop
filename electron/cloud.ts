@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import type {
   CloudCredits,
   CloudModel,
@@ -32,6 +34,46 @@ function toBase64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function computeDesktopDeviceId(): string {
+  let machineId = '';
+  for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
+    try {
+      const content = fs.readFileSync(p, 'utf8').trim();
+      if (content.length >= 8) {
+        machineId = content;
+        break;
+      }
+    } catch {
+      // ignore on non-Linux
+    }
+  }
+  const macs: string[] = [];
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      for (const entry of entries ?? []) {
+        if (!entry.internal && entry.mac && entry.mac !== '00:00:00:00:00:00') {
+          macs.push(entry.mac.toLowerCase());
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  macs.sort();
+  const seed = [
+    'openmi-desktop-v1',
+    machineId,
+    os.platform(),
+    os.arch(),
+    os.hostname(),
+    os.cpus()[0]?.model ?? '',
+    macs[0] ?? '',
+  ].join('|');
+  const hex = crypto.createHash('sha256').update(seed).digest('hex');
+  return `desktop:${hex}`;
+}
+
 /**
  * Direct Openmi Cloud client running in the Electron Node main process
  * (avoids browser Origin headers blocked by Supabase Edge Function CORS).
@@ -39,6 +81,7 @@ function toBase64Url(buf: Buffer): string {
  */
 export class OpenmiCloudClient {
   private readonly configStore: ConfigStore;
+  private readonly starterClaimAttempted = new Set<string>();
   private refreshPromise: Promise<CloudSession | null> | null = null;
   private pendingPkce: PendingPkceState | null = null;
 
@@ -281,6 +324,38 @@ export class OpenmiCloudClient {
     }
   }
 
+  async claimStarterQuota(accessToken?: string): Promise<{
+    status: string;
+    grantedUnits: number;
+    quotaWallet?: number;
+    reason?: string;
+  } | null> {
+    const token = accessToken || (await this.ensureValidSession())?.accessToken;
+    if (!token) return null;
+    try {
+      const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/claim-starter`, {
+        method: 'POST',
+        headers: this.baseHeaders(token),
+        body: JSON.stringify({
+          platform: 'desktop',
+          device_id: computeDesktopDeviceId(),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (res.ok || res.status === 403) {
+        return {
+          status: String(json.status ?? (res.ok ? 'granted' : 'denied')),
+          grantedUnits: Number(json.granted_units ?? 0),
+          quotaWallet: typeof json.quota_wallet === 'number' ? json.quota_wallet : undefined,
+          reason: typeof json.reason === 'string' ? json.reason : undefined,
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async getCredits(): Promise<CloudCredits | null> {
     const session = await this.ensureValidSession();
     if (!session) return null;
@@ -293,8 +368,24 @@ export class OpenmiCloudClient {
     }
     const d = (await res.json()) as Record<string, unknown>;
     const passRemaining = Number(d.pass_quota_remaining ?? 0);
-    const quotaWallet = Number(d.quota_wallet ?? 0);
+    let quotaWallet = Number(d.quota_wallet ?? 0);
     const debtUnits = Number(d.debt_units ?? 0);
+
+    const starterGranted = Boolean(d.starter_quota_granted);
+    const starterStatus = String(d.starter_quota_status ?? (starterGranted ? 'granted' : 'unclaimed'));
+    const userKey = session.userId || session.email || 'default';
+    if (!starterGranted && starterStatus === 'unclaimed' && !this.starterClaimAttempted.has(userKey)) {
+      this.starterClaimAttempted.add(userKey);
+      const claim = await this.claimStarterQuota(session.accessToken);
+      if (claim && (claim.status === 'granted' || claim.status === 'already_granted')) {
+        if (typeof claim.quotaWallet === 'number') {
+          quotaWallet = claim.quotaWallet;
+        } else if (claim.grantedUnits > 0) {
+          quotaWallet += claim.grantedUnits;
+        }
+      }
+    }
+
     const spendable = Math.max(0, passRemaining + quotaWallet - debtUnits);
 
     return {
