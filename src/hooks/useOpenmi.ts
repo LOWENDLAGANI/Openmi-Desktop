@@ -185,7 +185,7 @@ export function useOpenmi() {
   const [freePoolPct, setFreePoolPct] = useState<number | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
   const [versionGate, setVersionGate] = useState<VersionGateResult | null>(null);
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.5.0');
 
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;

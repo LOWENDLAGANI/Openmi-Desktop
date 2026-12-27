@@ -10,7 +10,7 @@ import { ConfigStore } from './config';
 
 export const OPENMI_SUPABASE_URL = 'https://umjlmqeghfrfpduhkits.supabase.co';
 export const OPENMI_PUBLISHABLE_KEY = 'sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db';
-export const OPENMI_APP_VERSION = '1.0.0';
+export const OPENMI_APP_VERSION = '1.5.0';
 export const OPENMI_PAY_URL = 'https://www.openmi.space/pay';
 export const OPENMI_OAUTH_REDIRECT = 'openmi://auth-callback';
 
