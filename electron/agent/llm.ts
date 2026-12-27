@@ -25,10 +25,25 @@ export interface LlmToolCall {
   arguments: Record<string, unknown>;
 }
 
+export class LlmApiError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode?: number,
+    public readonly errorCode?: string
+  ) {
+    super(message);
+    this.name = 'LlmApiError';
+  }
+}
+
 export interface StreamTurnResult {
   text: string;
   thinking: string;
   toolCalls: LlmToolCall[];
+  finishReason: string;
+  hadThinking: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
 }
 
 export interface StreamCallbacks {
@@ -44,9 +59,11 @@ export async function streamLlmStep(options: {
   cloudClient: OpenmiCloudClient;
   messages: LlmMessage[];
   extraTools?: ToolDefinition[];
+  includeTools?: boolean;
   callbacks: StreamCallbacks;
 }): Promise<StreamTurnResult> {
-  const allTools: ToolDefinition[] = [...AGENT_TOOLS, ...(options.extraTools ?? [])];
+  const allTools: ToolDefinition[] =
+    options.includeTools === false ? [] : [...AGENT_TOOLS, ...(options.extraTools ?? [])];
 
   if (options.source === 'cloud') {
     return streamOpenmiCloud(
@@ -113,18 +130,25 @@ async function streamOpenmiCloud(
       body: JSON.stringify({
         model,
         messages,
-        tools,
+        ...(tools.length > 0 ? { tools } : {}),
       }),
       signal: callbacks.signal,
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Openmi Cloud error (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+      throw new LlmApiError(
+        `Openmi Cloud error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+        res.status,
+        extractErrorCode(errText)
+      );
     }
 
     let text = '';
     let thinking = '';
+    let finishReason = 'stop';
+    let promptTokens: number | undefined;
+    let completionTokens: number | undefined;
     const toolCalls: LlmToolCall[] = [];
     let handoffNext: string | null = null;
 
@@ -167,8 +191,23 @@ async function streamOpenmiCloud(
         if (name) toolCalls.push({ id, name, arguments: parsedArgs });
       } else if (type === 'queue_handoff' && typeof ev.ticket_id === 'string') {
         handoffNext = ev.ticket_id;
+      } else if (type === 'done') {
+        if (typeof ev.finish_reason === 'string' && ev.finish_reason.trim()) {
+          finishReason = ev.finish_reason.trim();
+        }
+        if (typeof ev.prompt_tokens === 'number') promptTokens = ev.prompt_tokens;
+        if (typeof ev.completion_tokens === 'number') completionTokens = ev.completion_tokens;
+        const usage = ev.usage as Record<string, unknown> | undefined;
+        if (usage) {
+          if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
+          if (typeof usage.completion_tokens === 'number') completionTokens = usage.completion_tokens;
+        }
       } else if (type === 'error') {
-        throw new Error(String(ev.message ?? ev.code ?? 'Openmi Cloud stream error'));
+        throw new LlmApiError(
+          String(ev.message ?? ev.code ?? 'Openmi Cloud stream error'),
+          typeof ev.status === 'number' ? ev.status : undefined,
+          typeof ev.code === 'string' ? ev.code : undefined
+        );
       }
     });
 
@@ -180,7 +219,15 @@ async function streamOpenmiCloud(
       continue;
     }
 
-    return { text, thinking, toolCalls };
+    return {
+      text,
+      thinking,
+      toolCalls,
+      finishReason,
+      hadThinking: thinking.length > 0,
+      promptTokens,
+      completionTokens,
+    };
   }
 
   throw new Error('Openmi Cloud queue handoff limit exceeded. Please retry.');
@@ -211,7 +258,7 @@ async function streamOpenAiCompatible(
     body: JSON.stringify({
       model,
       messages,
-      tools,
+      ...(tools.length > 0 ? { tools } : {}),
       stream: true,
     }),
     signal: callbacks.signal,
@@ -219,11 +266,18 @@ async function streamOpenAiCompatible(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`${provider.name} error (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+    throw new LlmApiError(
+      `${provider.name} error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+      res.status,
+      extractErrorCode(errText)
+    );
   }
 
   let text = '';
   let thinking = '';
+  let finishReason = 'stop';
+  let promptTokens: number | undefined;
+  let completionTokens: number | undefined;
   const pendingCalls = new Map<number, { id: string; name: string; argsText: string }>();
 
   const thinkParser = new ThinkTagStreamParser(
@@ -246,8 +300,18 @@ async function streamOpenAiCompatible(
       return;
     }
 
+    const usage = parsed.usage as Record<string, unknown> | undefined;
+    if (usage) {
+      if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
+      if (typeof usage.completion_tokens === 'number') completionTokens = usage.completion_tokens;
+    }
+
     const choices = Array.isArray(parsed.choices) ? (parsed.choices as Array<Record<string, unknown>>) : [];
-    const delta = (choices[0]?.delta ?? {}) as Record<string, unknown>;
+    const choice0 = choices[0];
+    if (typeof choice0?.finish_reason === 'string' && choice0.finish_reason.trim()) {
+      finishReason = choice0.finish_reason.trim();
+    }
+    const delta = (choice0?.delta ?? {}) as Record<string, unknown>;
 
     const reasoningChunk =
       typeof delta.reasoning_content === 'string' && delta.reasoning_content
@@ -290,7 +354,15 @@ async function streamOpenAiCompatible(
       arguments: safeJsonObject(tc.argsText),
     }));
 
-  return { text, thinking, toolCalls };
+  return {
+    text,
+    thinking,
+    toolCalls,
+    finishReason,
+    hadThinking: thinking.length > 0,
+    promptTokens,
+    completionTokens,
+  };
 }
 
 async function streamAnthropic(
@@ -355,7 +427,7 @@ async function streamAnthropic(
       max_tokens: 8192,
       system: systemMsg || undefined,
       messages: anthropicMessages,
-      tools: anthropicTools,
+      ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
       stream: true,
     }),
     signal: callbacks.signal,
@@ -363,11 +435,18 @@ async function streamAnthropic(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Anthropic error (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+    throw new LlmApiError(
+      `Anthropic error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+      res.status,
+      extractErrorCode(errText)
+    );
   }
 
   let text = '';
   let thinking = '';
+  let finishReason = 'stop';
+  let promptTokens: number | undefined;
+  let completionTokens: number | undefined;
   const blocks = new Map<number, { type: string; id: string; name: string; argsText: string }>();
 
   await consumeSseLines(res, callbacks.signal, (dataLine) => {
@@ -379,7 +458,20 @@ async function streamAnthropic(
     }
 
     const type = String(parsed.type ?? '');
-    if (type === 'content_block_start') {
+    if (type === 'message_start') {
+      const message = parsed.message as Record<string, unknown> | undefined;
+      const usage = message?.usage as Record<string, unknown> | undefined;
+      if (typeof usage?.input_tokens === 'number') promptTokens = usage.input_tokens;
+    } else if (type === 'message_delta') {
+      const delta = (parsed.delta ?? {}) as Record<string, unknown>;
+      if (delta.stop_reason === 'max_tokens') {
+        finishReason = 'length';
+      } else if (typeof delta.stop_reason === 'string' && delta.stop_reason.trim()) {
+        finishReason = delta.stop_reason.trim();
+      }
+      const usage = parsed.usage as Record<string, unknown> | undefined;
+      if (typeof usage?.output_tokens === 'number') completionTokens = usage.output_tokens;
+    } else if (type === 'content_block_start') {
       const idx = Number(parsed.index ?? 0);
       const cb = (parsed.content_block ?? {}) as Record<string, unknown>;
       blocks.set(idx, {
@@ -413,7 +505,15 @@ async function streamAnthropic(
       arguments: safeJsonObject(b.argsText),
     }));
 
-  return { text, thinking, toolCalls };
+  return {
+    text,
+    thinking,
+    toolCalls,
+    finishReason,
+    hadThinking: thinking.length > 0,
+    promptTokens,
+    completionTokens,
+  };
 }
 
 async function consumeSseLines(
@@ -579,3 +679,18 @@ function safeJsonObject(text: string): Record<string, unknown> {
     return {};
   }
 }
+
+function extractErrorCode(errText: string): string | undefined {
+  if (!errText.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(errText) as Record<string, unknown>;
+    const errObj = parsed.error as Record<string, unknown> | undefined;
+    if (typeof errObj?.code === 'string') return errObj.code;
+    if (typeof errObj?.type === 'string') return errObj.type;
+    if (typeof parsed.code === 'string') return parsed.code;
+  } catch {
+    // Not JSON
+  }
+  return undefined;
+}
+

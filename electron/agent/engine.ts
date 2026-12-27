@@ -8,13 +8,27 @@ import type {
   WorkspaceInfo,
 } from './types';
 import { CheckpointManager } from './checkpoints';
+import {
+  applyPriorTurnToolBudgets,
+  buildSummaryPrompt,
+  compactWireMessages,
+  CURRENT_TURN_TOOL_RESULT_CAP,
+  FALLBACK_CONTEXT_LIMIT,
+  formatWireForSummary,
+  isContextOverflowError,
+  wireTotalChars,
+} from './compaction';
 import { OpenmiCloudClient } from '../cloud';
 import { ConfigStore } from '../config';
 import { SessionStore } from '../sessions';
-import { streamLlmStep, type LlmMessage } from './llm';
+import { LlmApiError, streamLlmStep, type LlmMessage } from './llm';
 import { McpManager } from './mcp';
 import { PathGuard } from './pathGuard';
-import { executeTool, mapToolToActionType } from './tools';
+import { capOutput, executeTool, mapToolToActionType } from './tools';
+
+const MAX_CONTINUATIONS = 3;
+const MAX_EMPTY_RETRIES = 2;
+const LOOP_DETECTION_THRESHOLD = 3;
 
 interface ActiveTurnState {
   sessionId: string;
@@ -24,15 +38,23 @@ interface ActiveTurnState {
   pauseWaiters: Array<(instruction?: string) => void>;
 }
 
+interface SessionTokenState {
+  promptTokens: number | null;
+  promptChars: number | null;
+}
+
 /**
  * Self-contained Codex-style Agent Engine running inside Electron's main process.
  * Zero external CLI dependencies: manages PathGuard, exact-byte checkpoints,
- * MCP stdio servers, streaming LLM calls, live tool execution, pause/takeover, and approvals.
+ * MCP stdio servers, streaming LLM calls, live tool execution, pause/takeover, approvals,
+ * two-stage context compaction, auto-continuation, and loop detection (parity with Openmi-Android).
  */
 export class OpenmiAgentEngine {
   private guard: PathGuard | null = null;
   private activeTurn: ActiveTurnState | null = null;
   private readonly sessionMessages = new Map<string, LlmMessage[]>();
+  private readonly sessionTokens = new Map<string, SessionTokenState>();
+  private readonly modelContextCache = new Map<string, number>();
   private readonly pendingApprovals = new Map<
     string,
     { request: ApprovalRequestEvent; resolve: (decision: 'approve' | 'reject') => void }
@@ -81,6 +103,7 @@ export class OpenmiAgentEngine {
     model?: string;
     source?: 'cloud' | 'byok';
     providerId?: ByokProviderId;
+    maxIterations?: number | null;
   }): Promise<{ turnId: string }> {
     if (!this.guard) {
       throw new Error('Select a workspace folder before starting a run.');
@@ -121,7 +144,7 @@ export class OpenmiAgentEngine {
     });
 
     // Run agent loop asynchronously so invoke returns turnId immediately
-    void this.runAgentLoop(turnState, params.prompt, source, providerId, model);
+    void this.runAgentLoop(turnState, params.prompt, source, providerId, model, params.maxIterations ?? null);
 
     return { turnId };
   }
@@ -228,7 +251,8 @@ export class OpenmiAgentEngine {
       `You are Openmi, a precise local-first Windows desktop AI coding agent.`,
       `Workspace root: ${guard.root}`,
       `Current PathGuard permission mode: ${guard.permissionMode}`,
-      `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command) to inspect and modify files directly inside the workspace.`,
+      `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch) to inspect and modify files directly inside the workspace.`,
+      `For run_command: set timeout_ms (2000-600000, default 30000) to match expected runtime. Use run_in_background=true for servers and watchers, then inspect with read_task_output or terminate with stop_task.`,
       `Always read files before editing them. Keep edits minimal and accurate. Never attempt to access files outside the workspace root.`,
       `Format responses in clean GitHub-Flavored Markdown. Always include the language identifier on fenced code blocks (e.g. \`\`\`ts, \`\`\`bash, \`\`\`json) and use concise headings, bullet lists, and tables when presenting structured information.`,
       instructions,
@@ -237,29 +261,94 @@ export class OpenmiAgentEngine {
       .join('\n\n');
   }
 
+  private async resolveModelContextLimit(source: 'cloud' | 'byok', model: string): Promise<number> {
+    const cached = this.modelContextCache.get(model);
+    if (cached && cached > 0) return cached;
+    if (source === 'cloud') {
+      try {
+        const res = await this.cloudClient.getModels();
+        for (const m of res.models) {
+          if (m.contextWindow > 0) {
+            this.modelContextCache.set(m.id, m.contextWindow);
+          }
+        }
+        const matched = this.modelContextCache.get(model);
+        if (matched && matched > 0) return matched;
+      } catch {
+        // Fall back to default context window
+      }
+    }
+    return FALLBACK_CONTEXT_LIMIT;
+  }
+
   private async runAgentLoop(
     turn: ActiveTurnState,
     prompt: string,
     source: 'cloud' | 'byok',
     providerId: ByokProviderId,
-    model: string
+    model: string,
+    maxIterations: number | null
   ): Promise<void> {
     const guard = this.guard!;
     const cfg = this.configStore.load();
     const provider = cfg.providers[providerId];
 
-    const history = this.sessionMessages.get(turn.sessionId) ?? [
+    let history = this.sessionMessages.get(turn.sessionId) ?? [
       { role: 'system', content: this.buildSystemPrompt(guard) },
     ];
     // Refresh system prompt in case permission mode or OPENMI.md changed
     history[0] = { role: 'system', content: this.buildSystemPrompt(guard) };
+    // Apply Android-style prior-turn tool output budgets (8k recent prior, 1.5k older prior)
+    if (history.length > 1) {
+      history = applyPriorTurnToolBudgets(history);
+    }
     history.push({ role: 'user', content: prompt });
     this.sessionMessages.set(turn.sessionId, history);
 
-    const maxSteps = 16;
+    const tokenState = this.sessionTokens.get(turn.sessionId) ?? {
+      promptTokens: null,
+      promptChars: null,
+    };
+    this.sessionTokens.set(turn.sessionId, tokenState);
+
+    const contextLimit = await this.resolveModelContextLimit(source, model);
+
+    const summarizeOlder = async (older: LlmMessage[]): Promise<string | null> => {
+      if (turn.abortController.signal.aborted) return null;
+      const transcript = formatWireForSummary(older);
+      if (!transcript.trim()) return null;
+      const summaryRes = await streamLlmStep({
+        source,
+        model,
+        provider,
+        cloudClient: this.cloudClient,
+        messages: [{ role: 'user', content: buildSummaryPrompt(transcript) }],
+        includeTools: false,
+        callbacks: {
+          signal: turn.abortController.signal,
+          onThinkingDelta: () => {},
+          onTextDelta: () => {},
+        },
+      });
+      return summaryRes.text.trim() || null;
+    };
+
+    let iteration = 0;
+    let continuations = 0;
+    let emptyRetries = 0;
+    let ranAnyTool = false;
+    let lastFailSignature: string | null = null;
+    let consecutiveFailCount = 0;
+    let overflowRetried = false;
 
     try {
-      for (let step = 0; step < maxSteps; step++) {
+      while (true) {
+        if (maxIterations != null && iteration >= maxIterations) {
+          this.finishTurn(turn, 'error', `Agent reached the iteration limit (${maxIterations}).`);
+          return;
+        }
+        iteration++;
+
         if (turn.abortController.signal.aborted) {
           this.finishTurn(turn, 'cancelled');
           return;
@@ -270,6 +359,27 @@ export class OpenmiAgentEngine {
           return;
         }
 
+        // Token-budget two-stage preflight compaction before every LLM step
+        const preflight = await compactWireMessages({
+          messages: history,
+          contextLimit,
+          lastPromptTokens: tokenState.promptTokens,
+          lastPromptChars: tokenState.promptChars,
+          summarize: summarizeOlder,
+        });
+        if (preflight.changed) {
+          history = preflight.messages;
+          this.sessionMessages.set(turn.sessionId, history);
+          if (preflight.usedSummary) {
+            tokenState.promptTokens = null;
+            tokenState.promptChars = null;
+          } else {
+            tokenState.promptTokens = preflight.estimatedTokensAfter;
+            tokenState.promptChars = wireTotalChars(history);
+          }
+        }
+
+        const requestBaseChars = wireTotalChars(history);
         let thoughtItemId: string | null = null;
         let assistantItemId: string | null = null;
 
@@ -286,7 +396,7 @@ export class OpenmiAgentEngine {
               signal: turn.abortController.signal,
               onThinkingDelta: (chunk) => {
                 if (!thoughtItemId) {
-                  thoughtItemId = `item_thought_${Date.now()}_${step}`;
+                  thoughtItemId = `item_thought_${Date.now()}_${iteration}`;
                   this.emit({
                     type: 'item/started',
                     sessionId: turn.sessionId,
@@ -317,7 +427,7 @@ export class OpenmiAgentEngine {
                   thoughtItemId = null;
                 }
                 if (!assistantItemId) {
-                  assistantItemId = `item_msg_${Date.now()}_${step}`;
+                  assistantItemId = `item_msg_${Date.now()}_${iteration}`;
                   this.emit({
                     type: 'item/started',
                     sessionId: turn.sessionId,
@@ -338,6 +448,37 @@ export class OpenmiAgentEngine {
               },
             },
           });
+        } catch (err) {
+          if (turn.abortController.signal.aborted) {
+            this.finishTurn(turn, 'cancelled');
+            return;
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          const apiErr = err instanceof LlmApiError ? err : null;
+          if (
+            !overflowRetried &&
+            isContextOverflowError(message, apiErr?.errorCode, apiErr?.statusCode)
+          ) {
+            overflowRetried = true;
+            const forced = await compactWireMessages({
+              messages: history,
+              contextLimit,
+              lastPromptTokens: tokenState.promptTokens,
+              lastPromptChars: tokenState.promptChars,
+              forceSummary: true,
+              summarize: summarizeOlder,
+            });
+            if (forced.changed) {
+              history = forced.messages;
+              this.sessionMessages.set(turn.sessionId, history);
+              if (forced.usedSummary) {
+                tokenState.promptTokens = null;
+                tokenState.promptChars = null;
+              }
+              continue;
+            }
+          }
+          throw err;
         } finally {
           if (thoughtItemId) {
             this.emit({
@@ -361,29 +502,78 @@ export class OpenmiAgentEngine {
           }
         }
 
-        // Record assistant step in conversation history
-        history.push({
-          role: 'assistant',
-          content: stepResult.text,
-          ...(stepResult.toolCalls.length > 0
-            ? {
-                tool_calls: stepResult.toolCalls.map((tc) => ({
-                  id: tc.id,
-                  type: 'function' as const,
-                  function: {
-                    name: tc.name,
-                    arguments: JSON.stringify(tc.arguments),
-                  },
-                })),
-              }
-            : {}),
-        });
+        overflowRetried = false;
+        if (stepResult.promptTokens != null) {
+          tokenState.promptTokens = stepResult.promptTokens;
+          tokenState.promptChars = requestBaseChars;
+        }
 
-        // No tool calls -> turn is complete!
+        // Record assistant step in conversation history
+        if (stepResult.toolCalls.length > 0) {
+          history.push({
+            role: 'assistant',
+            content: stepResult.text,
+            tool_calls: stepResult.toolCalls.map((tc) => ({
+              id: tc.id,
+              type: 'function' as const,
+              function: {
+                name: tc.name,
+                arguments: JSON.stringify(tc.arguments),
+              },
+            })),
+          });
+        } else if (stepResult.text.length > 0) {
+          history.push({
+            role: 'assistant',
+            content: stepResult.text,
+          });
+        }
+
+        // No tool calls -> check auto-continuation / empty-response retry before completing
         if (stepResult.toolCalls.length === 0) {
+          const reason = stepResult.finishReason.toLowerCase();
+          if ((reason === 'length' || reason === 'interrupted') && continuations < MAX_CONTINUATIONS) {
+            continuations++;
+            const continuePrompt =
+              reason === 'length'
+                ? 'Your previous response or tool call was cut off because it reached the output token limit. Continue right where you left off (split large files into smaller edits if needed) and complete the remaining steps.'
+                : 'Your previous response was interrupted mid-stream by a slow provider timeout. Continue right where you left off and complete the remaining steps.';
+            history.push({ role: 'user', content: continuePrompt });
+            continue;
+          }
+
+          if (
+            !stepResult.text.trim() &&
+            (ranAnyTool || stepResult.hadThinking) &&
+            emptyRetries < MAX_EMPTY_RETRIES
+          ) {
+            emptyRetries++;
+            history.push({
+              role: 'user',
+              content:
+                'Your previous turn produced no visible response or tool call. Continue executing the next step of the task or provide your final summary.',
+            });
+            continue;
+          }
+
+          if (!stepResult.text.trim() && ranAnyTool) {
+            this.finishTurn(
+              turn,
+              'error',
+              'The provider stopped responding after running tools. Send a follow-up message to continue.'
+            );
+            return;
+          }
+
           this.finishTurn(turn, 'success');
           return;
         }
+
+        continuations = 0;
+        emptyRetries = 0;
+        ranAnyTool = true;
+
+        const loopNudges: string[] = [];
 
         // Execute each requested tool call sequentially
         for (const tc of stepResult.toolCalls) {
@@ -398,7 +588,9 @@ export class OpenmiAgentEngine {
           }
 
           const itemId = `item_tool_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-          const target = String(tc.arguments.path ?? tc.arguments.command ?? tc.arguments.query ?? tc.name);
+          const target = String(
+            tc.arguments.path ?? tc.arguments.command ?? tc.arguments.query ?? tc.arguments.url ?? tc.name
+          );
 
           this.emit({
             type: 'item/started',
@@ -532,12 +724,33 @@ export class OpenmiAgentEngine {
             role: 'tool',
             tool_call_id: tc.id,
             name: tc.name,
-            content: toolRes.output.slice(0, 16_000),
+            content: capOutput(toolRes.output, CURRENT_TURN_TOOL_RESULT_CAP),
           });
+
+          // Loop detection matching Openmi-Android (LOOP_DETECTION_THRESHOLD = 3)
+          if (isToolFailure(toolRes)) {
+            const sig = buildFailureSignature(tc.name, tc.arguments, toolRes.output);
+            if (sig === lastFailSignature) {
+              consecutiveFailCount++;
+            } else {
+              lastFailSignature = sig;
+              consecutiveFailCount = 1;
+            }
+            if (consecutiveFailCount === LOOP_DETECTION_THRESHOLD) {
+              loopNudges.push(
+                `System notice: '${tc.name}' has failed ${LOOP_DETECTION_THRESHOLD} times in a row with the exact same arguments and error. Stop repeating it — inspect the error details carefully, verify file paths/contents/tools, and change your strategy.`
+              );
+            }
+          } else {
+            lastFailSignature = null;
+            consecutiveFailCount = 0;
+          }
+        }
+
+        for (const nudge of loopNudges) {
+          history.push({ role: 'system', content: nudge });
         }
       }
-
-      this.finishTurn(turn, 'success');
     } catch (err) {
       if (turn.abortController.signal.aborted) {
         this.finishTurn(turn, 'cancelled');
@@ -562,3 +775,27 @@ export class OpenmiAgentEngine {
     });
   }
 }
+
+function isToolFailure(out: { ok: boolean; rejected?: boolean; output: string }): boolean {
+  if (!out.ok || out.rejected) return true;
+  const trimmed = out.output.trimStart();
+  return trimmed.startsWith('Error:') || trimmed.startsWith('Blocked ') || trimmed.startsWith('Denied ');
+}
+
+function canonicalizeJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJson(item)).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function buildFailureSignature(toolName: string, args: Record<string, unknown>, errorText: string): string {
+  const normalizedArgs = canonicalizeJson(args);
+  const errHash = crypto.createHash('sha1').update(errorText.trim().slice(0, 500)).digest('hex');
+  return `${toolName}|${normalizedArgs}|${errHash}`;
+}
+

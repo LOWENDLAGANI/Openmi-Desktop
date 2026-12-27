@@ -80,6 +80,7 @@ export class PathGuard {
   }
 
   loadProjectInstructions(): string {
+    const MAX_RULES_CHARS = 32_000;
     const chunks: string[] = [];
     for (const filename of ['OPENMI.md', 'AGENTS.md']) {
       const filePath = path.join(this.root, filename);
@@ -87,7 +88,7 @@ export class PathGuard {
         try {
           const content = fs.readFileSync(filePath, 'utf8').trim();
           if (content) {
-            chunks.push(`# Project Instructions (${filename})\n${content.slice(0, 12000)}`);
+            chunks.push(`# Project Instructions (${filename})\n${content.slice(0, MAX_RULES_CHARS)}`);
           }
         } catch {
           // Ignore unreadable instruction file
