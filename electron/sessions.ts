@@ -139,7 +139,7 @@ export class SessionStore {
     if (!this.flushTimers.has(sessionId)) {
       const timer = setTimeout(() => {
         this.flushTimers.delete(sessionId);
-        this.flushAsync(sessionId);
+        this.flush(sessionId);
       }, this.flushIntervalMs);
       timer.unref?.();
       this.flushTimers.set(sessionId, timer);
@@ -162,21 +162,6 @@ export class SessionStore {
     }
     const batch = queue.map((ev) => this.encodeLine(ev)).join('');
     fs.appendFileSync(fp, batch, { encoding: 'utf8', mode: 0o600 });
-  }
-
-  private flushAsync(sessionId: string): void {
-    const queue = this.pendingEvents.get(sessionId);
-    if (!queue || queue.length === 0) return;
-    this.pendingEvents.delete(sessionId);
-
-    const fp = this.filePath(sessionId);
-    if (!fs.existsSync(fp)) {
-      this.ensureSession(sessionId, '');
-    }
-    const batch = queue.map((ev) => this.encodeLine(ev)).join('');
-    fs.appendFile(fp, batch, { encoding: 'utf8', mode: 0o600 }, () => {
-      // Best-effort async batch flush; structural events and flushAll() also write synchronously
-    });
   }
 
   flushAll(): void {

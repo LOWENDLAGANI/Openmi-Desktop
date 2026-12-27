@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type {
   AgentEvent,
   ApprovalRequestEvent,
@@ -76,6 +77,10 @@ export class OpenmiAgentEngine {
   }
 
   openWorkspace(workspacePath: string, permissionMode?: PermissionMode): WorkspaceInfo {
+    const resolvedTarget = path.resolve(workspacePath);
+    if (this.activeTurn && (!this.guard || resolvedTarget !== this.guard.root)) {
+      throw new Error('Cannot switch workspace while an agent turn is running. Pause or cancel it first.');
+    }
     const cfg = this.configStore.load();
     const mode = permissionMode ?? cfg.defaultPermissionMode ?? 'ask';
     this.guard = new PathGuard(workspacePath, mode);

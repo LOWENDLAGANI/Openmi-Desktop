@@ -132,7 +132,7 @@ export class OpenmiCloudClient {
     }
 
     const returnedState = parsed.searchParams.get('state')?.trim();
-    if (returnedState && returnedState !== pending.state) {
+    if (!returnedState || returnedState !== pending.state) {
       throw new Error('OAuth state mismatch. Please retry sign-in.');
     }
 

@@ -753,6 +753,10 @@ export class RemoteControlServer {
           if (targetDir && fs.existsSync(targetDir)) {
             const currentWs = this.deps.agentEngine.getWorkspace();
             if (!currentWs || !this.samePath(currentWs.path, targetDir)) {
+              if (this.deps.agentEngine.getActiveTurn()) {
+                this.sendJson(res, 409, { message: 'Cannot switch workspace while an agent turn is running.' });
+                return;
+              }
               this.deps.agentEngine.openWorkspace(targetDir);
             }
           }
@@ -1206,6 +1210,13 @@ export class RemoteControlServer {
         throw err;
       }
       if (openIfValid && (!active || !this.samePath(active, matched))) {
+        if (this.deps.agentEngine.getActiveTurn()) {
+          const err = new Error('Cannot switch workspace while an agent turn is running.') as Error & {
+            statusCode?: number;
+          };
+          err.statusCode = 409;
+          throw err;
+        }
         try {
           this.deps.agentEngine.openWorkspace(matched);
           this.deps.onDesktopStateChanged();
@@ -1226,11 +1237,45 @@ export class RemoteControlServer {
     throw err;
   }
 
+  private isSubPath(parent: string, child: string): boolean {
+    const normalize = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const rel = path.relative(normalize(parent), normalize(child));
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  }
+
   private guardPath(root: string, relPath: string): string | null {
     const resolvedRoot = path.resolve(root);
+    let realRoot: string;
+    try {
+      realRoot = fs.realpathSync(resolvedRoot);
+    } catch {
+      return null;
+    }
+
     const resolvedTarget = path.resolve(resolvedRoot, relPath || '.');
-    const rel = path.relative(resolvedRoot, resolvedTarget);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    if (!this.isSubPath(resolvedRoot, resolvedTarget)) return null;
+
+    // Walk up using lstatSync (so dangling symlinks are caught instead of skipped)
+    let probe = resolvedTarget;
+    while (true) {
+      try {
+        fs.lstatSync(probe);
+        break;
+      } catch {
+        const parent = path.dirname(probe);
+        if (parent === probe) return null;
+        probe = parent;
+      }
+    }
+
+    try {
+      const realProbe = fs.realpathSync(probe);
+      if (!this.isSubPath(realRoot, realProbe)) return null;
+    } catch {
+      // Dangling or unreadable symlink — fail closed
+      return null;
+    }
+
     return resolvedTarget;
   }
 

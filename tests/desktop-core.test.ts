@@ -8,7 +8,9 @@ import test from 'node:test';
 import { CheckpointManager } from '../electron/agent/checkpoints';
 import { reconstructMessagesFromSession } from '../electron/agent/engine';
 import { PathGuard } from '../electron/agent/pathGuard';
+import { assertSafeWebFetchUrl, executeTool, isPrivateOrLocalIp } from '../electron/agent/tools';
 import type { AgentEvent, SessionRecord } from '../electron/agent/types';
+import { OpenmiCloudClient } from '../electron/cloud';
 import { ConfigStore } from '../electron/config';
 import { SecretBox } from '../electron/cryptoBox';
 import {
@@ -501,6 +503,299 @@ test('RemoteControlServer: gates dangerous endpoints by default and streams live
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(configDir, { recursive: true, force: true });
     fs.rmSync(workspaceDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('edit_file: preserves $&, $\', $`, $1, and $$ replacement patterns literally', async () => {
+  const userDataDir = makeTempDir('edit-data');
+  const workspaceDir = makeTempDir('edit-ws');
+  try {
+    const targetFile = path.join(workspaceDir, 'price.ts');
+    fs.writeFileSync(targetFile, 'const template = "PLACEHOLDER";\n', 'utf8');
+
+    const guard = new PathGuard(workspaceDir, 'trusted');
+    const checkpoints = new CheckpointManager(userDataDir);
+    const controller = new AbortController();
+
+    const replacement = 'cost=$& after=$\' before=$` group=$1 literal=$$';
+    const res = await executeTool(
+      'edit_file',
+      { path: 'price.ts', old_text: 'PLACEHOLDER', new_text: replacement },
+      {
+        sessionId: 'ses_edit',
+        guard,
+        checkpoints,
+        signal: controller.signal,
+        onDelta: () => {},
+        onDiffProposed: () => {},
+        onCheckpointSaved: () => {},
+        requestApproval: async () => 'approve',
+      }
+    );
+
+    assert.equal(res.ok, true);
+    const updated = fs.readFileSync(targetFile, 'utf8');
+    assert.equal(updated, `const template = "${replacement}";\n`);
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('SessionStore: preserves strict event ordering across timed flushes and immediate events', async () => {
+  const userDataDir = makeTempDir('sessions-order');
+  try {
+    const secretBox = new SecretBox(userDataDir, null);
+    const store = new SessionStore(userDataDir, { secretBox, flushIntervalMs: 10 });
+    const summary = store.createSession('/workspace/app', 'Ordering Test');
+
+    store.appendEvent(summary.sessionId, {
+      type: 'item/started',
+      sessionId: summary.sessionId,
+      turnId: 'turn_1',
+      itemId: 'item_1',
+      itemType: 'assistant',
+      timestamp: new Date().toISOString(),
+    });
+    store.appendEvent(summary.sessionId, {
+      type: 'item/delta',
+      sessionId: summary.sessionId,
+      turnId: 'turn_1',
+      itemId: 'item_1',
+      chunk: 'first-part ',
+    });
+
+    // Wait for timed flush to run
+    await new Promise((r) => setTimeout(r, 40));
+
+    store.appendEvent(summary.sessionId, {
+      type: 'item/delta',
+      sessionId: summary.sessionId,
+      turnId: 'turn_1',
+      itemId: 'item_1',
+      chunk: 'second-part',
+    });
+    store.appendEvent(summary.sessionId, {
+      type: 'item/completed',
+      sessionId: summary.sessionId,
+      turnId: 'turn_1',
+      itemId: 'item_1',
+      status: 'done',
+    });
+
+    const loaded = store.loadSession(summary.sessionId);
+    assert.ok(loaded);
+    assert.deepEqual(
+      loaded.events.map((e) => e.type),
+      ['item/started', 'item/delta', 'item/delta', 'item/completed']
+    );
+    const deltas = loaded.events.filter((e) => e.type === 'item/delta');
+    assert.equal(deltas[0].chunk, 'first-part ');
+    assert.equal(deltas[1].chunk, 'second-part');
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('web_fetch: blocks localhost, private IPs, cloud metadata, and IPv6 local addresses', async () => {
+  assert.equal(isPrivateOrLocalIp('127.0.0.1'), true);
+  assert.equal(isPrivateOrLocalIp('10.0.0.1'), true);
+  assert.equal(isPrivateOrLocalIp('172.16.5.4'), true);
+  assert.equal(isPrivateOrLocalIp('192.168.1.1'), true);
+  assert.equal(isPrivateOrLocalIp('169.254.169.254'), true);
+  assert.equal(isPrivateOrLocalIp('0.0.0.0'), true);
+  assert.equal(isPrivateOrLocalIp('::1'), true);
+  assert.equal(isPrivateOrLocalIp('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateOrLocalIp('::ffff:7f00:1'), true);
+  assert.equal(isPrivateOrLocalIp('::ffff:169.254.169.254'), true);
+  assert.equal(isPrivateOrLocalIp('fc00::1'), true);
+  assert.equal(isPrivateOrLocalIp('fe80::1'), true);
+  assert.equal(isPrivateOrLocalIp('8.8.8.8'), false);
+  assert.equal(isPrivateOrLocalIp('2606:4700:4700::1111'), false);
+
+  const blockedUrls = [
+    'http://localhost:8080/secret',
+    'http://sub.localhost/secret',
+    'http://127.0.0.1:3000/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'http://[::1]:8080/',
+    'http://[::ffff:127.0.0.1]/',
+    'http://10.0.0.5/',
+    'http://192.168.0.1/',
+    'file:///etc/passwd',
+  ];
+
+  for (const raw of blockedUrls) {
+    await assert.rejects(() => assertSafeWebFetchUrl(new URL(raw)));
+  }
+
+  const userDataDir = makeTempDir('fetch-data');
+  const workspaceDir = makeTempDir('fetch-ws');
+  try {
+    const guard = new PathGuard(workspaceDir, 'trusted');
+    const checkpoints = new CheckpointManager(userDataDir);
+    const res = await executeTool(
+      'web_fetch',
+      { url: 'http://127.0.0.1:1/test' },
+      {
+        sessionId: 'ses_fetch',
+        guard,
+        checkpoints,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+        onDiffProposed: () => {},
+        onCheckpointSaved: () => {},
+        requestApproval: async () => 'approve',
+      }
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.output, /blocked access/i);
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('OpenmiCloudClient: requires exact OAuth state match and rejects missing state', async () => {
+  const userDataDir = makeTempDir('oauth-data');
+  const configDir = makeTempDir('oauth-cfg');
+  try {
+    const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+    const client = new OpenmiCloudClient(configStore);
+
+    // Missing state parameter must be rejected
+    client.beginOAuth('github');
+    await assert.rejects(
+      () => client.handleOAuthCallback('openmi://auth-callback?code=valid_code_123'),
+      /OAuth state mismatch/i
+    );
+
+    // Mismatched state parameter must also be rejected
+    client.beginOAuth('google');
+    await assert.rejects(
+      () => client.handleOAuthCallback('openmi://auth-callback?code=valid_code_123&state=wrong_state'),
+      /OAuth state mismatch/i
+    );
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test('RemoteControlServer: blocks symlink escapes on read/write and blocks workspace switch during active turn', async () => {
+  const userDataDir = makeTempDir('remote-sec-data');
+  const configDir = makeTempDir('remote-sec-cfg');
+  const workspaceA = makeTempDir('remote-ws-a');
+  const workspaceB = makeTempDir('remote-ws-b');
+  const outsideDir = makeTempDir('remote-sec-outside');
+
+  const secretFile = path.join(outsideDir, 'secret.txt');
+  fs.writeFileSync(secretFile, 'TOP_SECRET_OUTSIDE', 'utf8');
+  fs.symlinkSync(secretFile, path.join(workspaceA, 'escape-read.txt'));
+  fs.symlinkSync(path.join(outsideDir, 'new-outside.txt'), path.join(workspaceA, 'escape-dangling.txt'));
+
+  const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+  const cfg = configStore.load();
+  cfg.remote.port = 0;
+  cfg.remote.bindHost = '127.0.0.1';
+  cfg.remote.allowFileWrite = true;
+  cfg.recentWorkspaces = [workspaceA, workspaceB];
+  configStore.save(cfg);
+
+  const sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
+  let activeWorkspace = workspaceA;
+  let activeTurn: { sessionId: string; turnId: string; paused: boolean } | null = null;
+  let openWorkspaceCalls = 0;
+
+  const fakeEngine = {
+    getWorkspace: () => ({
+      path: activeWorkspace,
+      name: path.basename(activeWorkspace),
+      permissionMode: 'ask' as const,
+      hasOpenmiMd: false,
+      hasAgentsMd: false,
+      instructionFiles: [],
+    }),
+    openWorkspace: (dir: string) => {
+      openWorkspaceCalls++;
+      activeWorkspace = dir;
+      return fakeEngine.getWorkspace();
+    },
+    setPermissionMode: () => fakeEngine.getWorkspace(),
+    getActiveTurn: () => activeTurn,
+    getPendingApprovals: () => [],
+    respondApproval: () => true,
+  };
+
+  const server = new RemoteControlServer({
+    configStore,
+    cloudClient: { getModels: async () => ({ models: [], freePoolAvailabilityPct: null }) } as never,
+    sessionStore,
+    mcpManager: { getStatuses: () => [], syncServers: async () => [] } as never,
+    agentEngine: fakeEngine as never,
+    onStatusChanged: () => {},
+    onDesktopStateChanged: () => {},
+  });
+
+  try {
+    const status = await server.start();
+    const baseUrl = `http://127.0.0.1:${status.port}`;
+    const pairing = await server.createPairing();
+    const pairRes = await fetch(`${baseUrl}/auth/connect/${encodeURIComponent(pairing.code)}`);
+    const { token } = (await pairRes.json()) as { token: string };
+    const authHeader = `Basic ${Buffer.from(`openmi:${token}`).toString('base64')}`;
+
+    // Symlink pointing outside workspace must be blocked on read
+    const readEscape = await fetch(`${baseUrl}/api/fs/read/escape-read.txt`, {
+      headers: { Authorization: authHeader },
+    });
+    assert.equal(readEscape.status, 404);
+
+    // Symlink pointing outside workspace must be blocked on write
+    const writeEscape = await fetch(`${baseUrl}/api/experimental/fs/write?path=escape-read.txt`, {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+      body: 'OVERWRITTEN',
+    });
+    assert.equal(writeEscape.status, 403);
+    assert.equal(fs.readFileSync(secretFile, 'utf8'), 'TOP_SECRET_OUTSIDE');
+
+    // Dangling symlink pointing outside workspace must also be blocked on write
+    const writeDangling = await fetch(`${baseUrl}/api/experimental/fs/write?path=escape-dangling.txt`, {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+      body: 'CREATED_OUTSIDE',
+    });
+    assert.equal(writeDangling.status, 403);
+    assert.equal(fs.existsSync(path.join(outsideDir, 'new-outside.txt')), false);
+
+    // Workspace switch while a turn is running must fail with 409 and NOT call openWorkspace
+    activeTurn = { sessionId: 'ses_busy', turnId: 'turn_busy', paused: false };
+    const switchDuringTurn = await fetch(
+      `${baseUrl}/api/location?location[directory]=${encodeURIComponent(workspaceB)}`,
+      { headers: { Authorization: authHeader } }
+    );
+    assert.equal(switchDuringTurn.status, 409);
+    assert.equal(openWorkspaceCalls, 0);
+    assert.equal(activeWorkspace, workspaceA);
+
+    // Once turn finishes, workspace switch succeeds
+    activeTurn = null;
+    const switchAfterTurn = await fetch(
+      `${baseUrl}/api/location?location[directory]=${encodeURIComponent(workspaceB)}`,
+      { headers: { Authorization: authHeader } }
+    );
+    assert.equal(switchAfterTurn.status, 200);
+    assert.equal(openWorkspaceCalls, 1);
+    assert.equal(activeWorkspace, workspaceB);
+  } finally {
+    await server.stop();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+    fs.rmSync(workspaceA, { recursive: true, force: true });
+    fs.rmSync(workspaceB, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 });

@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import type { ActionItemType } from './types';
 import { CheckpointManager } from './checkpoints';
@@ -517,7 +519,7 @@ async function execEditFile(args: Record<string, unknown>, ctx: ToolExecutionCon
     };
   }
 
-  const afterText = beforeText.replace(oldText, newText);
+  const afterText = beforeText.replace(oldText, () => newText);
   const diffRes = createUnifiedDiff(relativePath, beforeText, afterText);
 
   ctx.onDiffProposed({
@@ -881,6 +883,154 @@ function execStopTask(args: Record<string, unknown>) {
   };
 }
 
+const MAX_WEB_FETCH_REDIRECTS = 5;
+
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function isPrivateOrLocalIpv4Octets(a: number, b: number, c: number, _d: number): boolean {
+  if (a === 0) return true; // 0.0.0.0/8 (unspecified / current network)
+  if (a === 10) return true; // 10.0.0.0/8 (RFC 1918 private)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT / RFC 6598)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC 1918 private)
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 (IETF protocol assignments)
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC 1918 private)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function expandIpv6Groups(rawIp: string): number[] | null {
+  const noZone = rawIp.split('%')[0].toLowerCase();
+  let addr = noZone;
+  // Convert trailing IPv4 dotted-quad (e.g. ::ffff:127.0.0.1) to two 16-bit hex groups
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
+    const octets = parseIpv4Octets(addr.slice(lastColon + 1));
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = addr.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSegment = (seg: string): number[] | null => {
+    if (!seg) return [];
+    const parts = seg.split(':');
+    const out: number[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+      out.push(parseInt(p, 16));
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseSegment(doubleColonParts[0]);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const left = parseSegment(doubleColonParts[0]);
+  const right = parseSegment(doubleColonParts[1]);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+export function isPrivateOrLocalIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, '');
+  const kind = net.isIP(ip.split('%')[0]);
+  if (kind === 4) {
+    const octets = parseIpv4Octets(ip);
+    return !octets || isPrivateOrLocalIpv4Octets(octets[0], octets[1], octets[2], octets[3]);
+  }
+  if (kind === 6) {
+    const g = expandIpv6Groups(ip);
+    if (!g) return true;
+    const isAllZero = g.every((w) => w === 0);
+    if (isAllZero) return true; // ::
+    const isLoopback =
+      g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1;
+    if (isLoopback) return true; // ::1
+    // IPv4-mapped ::ffff:0:0/96
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+      return isPrivateOrLocalIpv4Octets(g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff);
+    }
+    // Deprecated IPv4-compatible ::/96
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return isPrivateOrLocalIpv4Octets(g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff);
+    }
+    // NAT64 well-known prefix 64:ff9b::/96
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return isPrivateOrLocalIpv4Octets(g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff);
+    }
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+    if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    return false;
+  }
+  return true; // Fail closed on unrecognized IP format
+}
+
+export async function assertSafeWebFetchUrl(parsedUrl: URL): Promise<void> {
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('only http/https URLs are supported');
+  }
+  const rawHost = parsedUrl.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!rawHost) {
+    throw new Error('URL hostname is required');
+  }
+  if (
+    rawHost === 'localhost' ||
+    rawHost.endsWith('.localhost') ||
+    rawHost.endsWith('.local') ||
+    rawHost.endsWith('.internal') ||
+    rawHost === 'metadata.google.internal' ||
+    rawHost === 'metadata.goog' ||
+    rawHost === 'instance-data'
+  ) {
+    throw new Error(`blocked access to local or internal host "${rawHost}"`);
+  }
+
+  if (net.isIP(rawHost.split('%')[0]) !== 0) {
+    if (isPrivateOrLocalIp(rawHost)) {
+      throw new Error(`blocked access to private or local IP address "${rawHost}"`);
+    }
+    return;
+  }
+
+  const resolved = await dns.lookup(rawHost, { all: true, verbatim: true });
+  if (!resolved.length) {
+    throw new Error(`failed to resolve host "${rawHost}"`);
+  }
+  for (const entry of resolved) {
+    if (isPrivateOrLocalIp(entry.address)) {
+      throw new Error(`blocked access to host "${rawHost}" resolving to private/local IP "${entry.address}"`);
+    }
+  }
+}
+
 async function execWebFetch(args: Record<string, unknown>, ctx: ToolExecutionContext) {
   const rawUrl = String(args.url ?? '').trim();
   let parsedUrl: URL;
@@ -905,16 +1055,44 @@ async function execWebFetch(args: Record<string, unknown>, ctx: ToolExecutionCon
   ctx.signal.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const res = await fetch(parsedUrl.toString(), {
-      method: 'GET',
-      headers: { Accept: 'text/plain, text/html, application/json, */*;q=0.8' },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
+    let currentUrl = parsedUrl;
+    let res: Response | null = null;
+    for (let redirects = 0; redirects <= MAX_WEB_FETCH_REDIRECTS; redirects++) {
+      await assertSafeWebFetchUrl(currentUrl);
+      const attempt = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        headers: { Accept: 'text/plain, text/html, application/json, */*;q=0.8' },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (attempt.status >= 300 && attempt.status < 400) {
+        const location = attempt.headers.get('location');
+        if (!location) {
+          res = attempt;
+          break;
+        }
+        if (redirects === MAX_WEB_FETCH_REDIRECTS) {
+          return {
+            ok: false,
+            output: `Error: too many redirects fetching ${parsedUrl.toString()}`,
+            summary: 'Too many redirects',
+          };
+        }
+        currentUrl = new URL(location, currentUrl);
+        continue;
+      }
+
+      res = attempt;
+      break;
+    }
+
+    if (!res || !res.ok) {
+      const status = res?.status ?? 0;
       return {
         ok: false,
-        output: `Error: HTTP ${res.status} fetching ${parsedUrl.toString()}`,
-        summary: `HTTP ${res.status}`,
+        output: `Error: HTTP ${status} fetching ${currentUrl.toString()}`,
+        summary: `HTTP ${status}`,
       };
     }
 
@@ -942,11 +1120,11 @@ async function execWebFetch(args: Record<string, unknown>, ctx: ToolExecutionCon
     const combined = Buffer.concat(chunks).toString('utf8');
     const body = combined.length > maxChars ? `${combined.slice(0, maxChars)}\n... [truncated]` : combined;
     const output = `${UNTRUSTED_WEB_FETCH_NOTICE}${body}`;
-    ctx.onDelta(`Fetched ${parsedUrl.hostname} (${totalBytes} bytes)`);
+    ctx.onDelta(`Fetched ${currentUrl.hostname} (${totalBytes} bytes)`);
     return {
       ok: true,
       output,
-      summary: `Fetched ${parsedUrl.hostname} (${totalBytes} bytes)`,
+      summary: `Fetched ${currentUrl.hostname} (${totalBytes} bytes)`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
