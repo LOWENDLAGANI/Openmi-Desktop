@@ -89,6 +89,7 @@ export class CheckpointManager {
       summary: meta.summary,
       files: meta.files,
       entries: meta.entries,
+      workspaceRoot: meta.workspaceRoot,
       undone: false,
     };
   }
@@ -110,6 +111,7 @@ export class CheckpointManager {
           summary: parsed.summary,
           files: parsed.files,
           entries: parsed.entries,
+          workspaceRoot: parsed.workspaceRoot,
           undone: Boolean(parsed.undone),
         });
       } catch {
@@ -128,6 +130,12 @@ export class CheckpointManager {
     }
 
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as StoredCheckpointMeta;
+    if (meta.workspaceRoot && !sameWorkspaceRoot(meta.workspaceRoot, guard.root)) {
+      throw new Error(
+        `This checkpoint belongs to a different folder (${meta.workspaceRoot}). Switch back to that workspace before undoing.`
+      );
+    }
+
     const blobsDir = path.join(cpDir, 'blobs');
     const restoredFiles: string[] = [];
 
@@ -154,4 +162,13 @@ export class CheckpointManager {
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
     return { restoredFiles };
   }
+}
+
+function sameWorkspaceRoot(a: string, b: string): boolean {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  if (process.platform === 'win32') {
+    return normA.toLowerCase() === normB.toLowerCase();
+  }
+  return normA === normB;
 }

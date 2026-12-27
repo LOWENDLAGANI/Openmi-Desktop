@@ -122,6 +122,7 @@ function broadcastAgentEvent(event: AgentEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('openmi:event', event);
   }
+  remoteServer?.handleAgentEvent(event);
 }
 
 function registerIpcHandlers(): void {
@@ -198,12 +199,20 @@ function registerIpcHandlers(): void {
     return agentEngine.cancelTurn(params.sessionId);
   });
 
+  ipcMain.handle('turn/active', () => {
+    return agentEngine.getActiveTurn();
+  });
+
   ipcMain.handle(
     'approval/respond',
     (_e, params: { requestId: string; decision: 'approve' | 'reject' }) => {
       return agentEngine.respondApproval(params.requestId, params.decision);
     }
   );
+
+  ipcMain.handle('approval/pending', () => {
+    return agentEngine.getPendingApprovals();
+  });
 
   // --- Exact-Byte /undo Checkpoints ---
   ipcMain.handle('checkpoint/list', (_e, params: { sessionId: string }) => {
@@ -337,7 +346,7 @@ function registerIpcHandlers(): void {
   // --- In-App GitHub Release Updater ---
   ipcMain.handle('updater/getState', () => desktopUpdater.getState());
   ipcMain.handle('updater/check', () =>
-    desktopUpdater.checkForUpdates({ silent: false, allowAutoForceInstall: true })
+    desktopUpdater.checkForUpdates({ silent: false })
   );
   ipcMain.handle('updater/install', () => desktopUpdater.downloadAndInstall());
 }
@@ -373,7 +382,7 @@ app.whenReady().then(() => {
   const userDataDir = app.getPath('userData');
   configStore = new ConfigStore(userDataDir);
   cloudClient = new OpenmiCloudClient(configStore);
-  sessionStore = new SessionStore(userDataDir);
+  sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
   checkpoints = new CheckpointManager(userDataDir);
   mcpManager = new McpManager();
   agentEngine = new OpenmiAgentEngine(
@@ -433,8 +442,7 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
 
-  // Check Admin Panel version policy & GitHub Releases on launch.
-  // If Admin Panel enforces a minimum version above this build, updater auto-installs silently without approval.
+  // Check Admin Panel version policy & GitHub Releases on launch without silently installing.
   setTimeout(() => {
     void desktopUpdater.checkOnLaunch();
   }, 600);
@@ -447,6 +455,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  sessionStore?.flushAll();
   remoteServer?.shutdown();
   mcpManager?.shutdown();
 });

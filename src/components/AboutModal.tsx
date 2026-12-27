@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ExternalLink, RefreshCw, X } from 'lucide-react';
 import type { UpdaterState } from '../types/openmi';
@@ -21,11 +21,27 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   onClose,
 }) => {
   const checking = updaterState?.status === 'checking';
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && (
         <motion.div
           key="about-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="About Openmi Desktop"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -48,7 +64,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               whileTap={{ scale: 0.92 }}
               onClick={onClose}
               aria-label="Close"
-              className="absolute top-4 right-4 p-1 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] transition-colors"
+              className="absolute top-4 right-4 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
             >
               <X className="w-4 h-4" />
             </motion.button>
@@ -63,8 +79,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 <OpenmiLogo size={54} />
               </motion.div>
               <h2 className="text-base font-semibold text-zinc-100">Openmi Desktop</h2>
-              <span className="text-xs font-mono-code text-zinc-500 mt-0.5">v{version}</span>
-              <p className="mt-3 text-xs text-zinc-400 leading-relaxed">
+              <span className="text-xs font-mono-code text-zinc-400 mt-0.5">v{version}</span>
+              <p className="mt-3 text-xs text-zinc-300 leading-relaxed">
                 Local-first Windows desktop AI coding agent with PathGuard sandboxing, live reviewable
                 diffs, exact-byte <span className="font-mono-code text-pink-300">/undo</span>, Android
                 Remote Control, and Openmi Cloud or local BYOK support.

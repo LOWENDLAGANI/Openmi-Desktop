@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
 
-// Match Openmi-cli ServerAuth constants & signing scheme verbatim
-const SESSION_TTL_SECONDS = 400 * 24 * 60 * 60;
+// Session tokens expire after 7 days; pairing codes expire after 5 minutes.
+export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const SESSION_KEY_LABEL = 'openmi-session-v1';
 const PAIRING_TTL_MS = 5 * 60 * 1000;
 const USERNAME = 'openmi';
@@ -23,18 +23,24 @@ export function issueSessionToken(password: string, now = Date.now()): string {
   return `${stamp}.${signSession(password, stamp)}`;
 }
 
-export function verifySessionToken(token: string, password: string): boolean {
+export function verifySessionToken(token: string, password: string, now = Date.now()): boolean {
   const parts = token.split('.');
   if (parts.length !== 2 || !/^\d+$/.test(parts[0])) return false;
-  const timestamp = Number(parts[0]);
-  if (!Number.isSafeInteger(timestamp)) return false;
+  const expiresAtSeconds = Number(parts[0]);
+  if (!Number.isSafeInteger(expiresAtSeconds)) return false;
+  const nowSeconds = Math.floor(now / 1000);
+  if (expiresAtSeconds <= nowSeconds) return false;
   const expected = Buffer.from(signSession(password, parts[0]));
   const actual = Buffer.from(parts[1]);
   if (actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(actual, expected);
 }
 
-export function isRequestAuthorized(req: http.IncomingMessage, password: string): boolean {
+export function isRequestAuthorized(
+  req: http.IncomingMessage,
+  password: string,
+  now = Date.now()
+): boolean {
   const header = req.headers.authorization;
   if (!header || typeof header !== 'string') return false;
   if (!header.toLowerCase().startsWith('basic ')) return false;
@@ -45,7 +51,7 @@ export function isRequestAuthorized(req: http.IncomingMessage, password: string)
     const user = decoded.slice(0, colon);
     const pass = decoded.slice(colon + 1);
     if (user !== USERNAME || !pass) return false;
-    return equalSecret(pass, password) || verifySessionToken(pass, password);
+    return equalSecret(pass, password) || verifySessionToken(pass, password, now);
   } catch {
     return false;
   }

@@ -6,12 +6,20 @@ import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 
 interface ApprovalBarProps {
   request: ApprovalRequestEvent;
+  isOtherSession?: boolean;
+  onJumpToSession?: () => void;
   onRespond: (decision: 'approve' | 'reject') => void;
 }
 
-export const ApprovalBar: React.FC<ApprovalBarProps> = ({ request, onRespond }) => {
+export const ApprovalBar: React.FC<ApprovalBarProps> = ({
+  request,
+  isOtherSession = false,
+  onJumpToSession,
+  onRespond,
+}) => {
   return (
     <motion.div
+      role="alert"
       initial={{ opacity: 0, y: 16, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 12, scale: 0.98, transition: { duration: 0.16, ease: EASE_OUT_EXPO } }}
@@ -28,13 +36,22 @@ export const ApprovalBar: React.FC<ApprovalBarProps> = ({ request, onRespond }) 
             <ShieldAlert className="w-4 h-4 text-pink-400" />
           </motion.div>
           <div className="min-w-0">
-            <div className="text-xs font-medium text-pink-200 flex items-center gap-2">
+            <div className="text-xs font-medium text-pink-200 flex items-center gap-2 flex-wrap">
               <span>Approval Required</span>
-              <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-500/30">
+              <span className="text-[11px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-500/30">
                 {request.action.replace('_', ' ')}
               </span>
+              {isOtherSession && onJumpToSession && (
+                <button
+                  type="button"
+                  onClick={onJumpToSession}
+                  className="text-[11px] underline text-pink-300 hover:text-pink-100 transition-colors"
+                >
+                  From background chat · Switch
+                </button>
+              )}
             </div>
-            <div className="text-xs text-zinc-300 font-mono-code truncate mt-0.5">
+            <div className="text-xs text-zinc-200 font-mono-code truncate mt-0.5">
               {request.target}
             </div>
           </div>
@@ -47,7 +64,7 @@ export const ApprovalBar: React.FC<ApprovalBarProps> = ({ request, onRespond }) 
             whileTap={{ scale: 0.95 }}
             transition={SPRING_SNAPPY}
             onClick={() => onRespond('reject')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.05] hover:bg-rose-500/20 text-zinc-300 hover:text-rose-200 border border-white/[0.08] transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.05] hover:bg-rose-500/20 text-zinc-200 hover:text-rose-200 border border-white/[0.1] transition-colors"
           >
             <X className="w-3.5 h-3.5" />
             Reject

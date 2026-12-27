@@ -66,7 +66,7 @@ export class RemoteControlServer {
   private password: string;
   private running = false;
   private activePort = 4097;
-  private activeBindHost = '0.0.0.0';
+  private activeBindHost = '127.0.0.1';
   private lastError: string | null = null;
   private sseSeq = 1;
 
@@ -133,7 +133,7 @@ export class RemoteControlServer {
   async start(): Promise<RemoteStatus> {
     const cfg = this.deps.configStore.load();
     const port = cfg.remote.port || 4097;
-    const bindHost = cfg.remote.bindHost || '0.0.0.0';
+    const bindHost = cfg.remote.bindHost || '127.0.0.1';
 
     if (this.running && this.activePort === port && this.activeBindHost === bindHost) {
       if (cfg.remote.tunnelEnabled && this.tunnel.state === 'off') {
@@ -163,6 +163,11 @@ export class RemoteControlServer {
       }
       if (!isRequestAuthorized(req, this.password)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="openmi"\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (!this.deps.configStore.load().remote.allowTerminal) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
         socket.destroy();
         return;
       }
@@ -540,10 +545,32 @@ export class RemoteControlServer {
     return new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
   }
 
+  private isAllowedOrigin(origin: string, customUrl: string): boolean {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]') {
+        return true;
+      }
+      const cleanCustom = customUrl.trim();
+      if (cleanCustom) {
+        const customParsed = new URL(cleanCustom);
+        if (parsed.origin === customParsed.origin) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
   private async handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    const cfg = this.deps.configStore.load();
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (origin && this.isAllowedOrigin(origin, cfg.remote.customUrl)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -590,7 +617,12 @@ export class RemoteControlServer {
           pid: process.pid,
           hostname: status.deviceName,
           urls: status.urls,
-          capabilities: { persistentPty: true },
+          capabilities: {
+            persistentPty: Boolean(cfg.remote.allowTerminal),
+            fileWrite: Boolean(cfg.remote.allowFileWrite),
+            permissionElevation: Boolean(cfg.remote.allowPermissionElevation),
+            mcpControl: Boolean(cfg.remote.allowMcpControl),
+          },
         });
         return;
       }
@@ -771,6 +803,12 @@ export class RemoteControlServer {
               : agent === 'read-only' || agent === 'plan'
                 ? 'read-only'
                 : 'ask';
+          if (mode === 'trusted' && !cfg.remote.allowPermissionElevation) {
+            this.sendJson(res, 403, {
+              message: 'Remote permission elevation to trusted mode is disabled on desktop.',
+            });
+            return;
+          }
           this.deps.agentEngine.setPermissionMode(mode);
           this.deps.onDesktopStateChanged();
           res.writeHead(204);
@@ -784,16 +822,16 @@ export class RemoteControlServer {
           const modelId = typeof modelObj.id === 'string' ? modelObj.id.trim() : '';
           const providerId = typeof modelObj.providerID === 'string' ? modelObj.providerID.trim() : '';
           if (modelId) {
-            const cfg = this.deps.configStore.load();
+            const nextCfg = this.deps.configStore.load();
             if (providerId === 'openmi' || providerId === 'cloud' || !providerId) {
-              cfg.activeSource = 'cloud';
-              cfg.activeModel = modelId;
+              nextCfg.activeSource = 'cloud';
+              nextCfg.activeModel = modelId;
             } else {
-              cfg.activeSource = 'byok';
-              cfg.activeProvider = providerId as ByokProviderId;
-              cfg.activeModel = modelId;
+              nextCfg.activeSource = 'byok';
+              nextCfg.activeProvider = providerId as ByokProviderId;
+              nextCfg.activeModel = modelId;
             }
-            this.deps.configStore.save(cfg);
+            this.deps.configStore.save(nextCfg);
             this.deps.onDesktopStateChanged();
           }
           res.writeHead(204);
@@ -805,13 +843,20 @@ export class RemoteControlServer {
         if (permReplyMatch && method === 'POST') {
           const requestId = decodeURIComponent(permReplyMatch[1]);
           const body = await this.readJsonBody(req);
-          const decision = typeof body.decision === 'string' ? body.decision : 'reject';
-          if (decision === 'always') {
+          const rawDecision = typeof body.decision === 'string' ? body.decision : 'reject';
+          const effectiveDecision =
+            rawDecision === 'always' && !cfg.remote.allowPermissionElevation ? 'once' : rawDecision;
+          if (effectiveDecision === 'always') {
             this.deps.agentEngine.setPermissionMode('trusted');
           }
-          const approved = decision === 'once' || decision === 'always' ? 'approve' : 'reject';
+          const approved =
+            effectiveDecision === 'once' || effectiveDecision === 'always' ? 'approve' : 'reject';
           this.deps.agentEngine.respondApproval(requestId, approved);
-          this.broadcastSse('permission.replied', { requestID: requestId, sessionID: sessionId, decision });
+          this.broadcastSse('permission.replied', {
+            requestID: requestId,
+            sessionID: sessionId,
+            decision: effectiveDecision,
+          });
           this.deps.onDesktopStateChanged();
           res.writeHead(204);
           res.end();
@@ -927,19 +972,23 @@ export class RemoteControlServer {
 
       const mcpActionMatch = pathname.match(/^\/api\/experimental\/mcp\/([^/]+)\/(connect|disconnect)$/);
       if (mcpActionMatch && method === 'POST') {
+        if (!cfg.remote.allowMcpControl) {
+          this.sendJson(res, 403, { message: 'Remote MCP control is disabled on desktop.' });
+          return;
+        }
         const targetName = decodeURIComponent(mcpActionMatch[1]);
         const enable = mcpActionMatch[2] === 'connect';
-        const cfg = this.deps.configStore.load();
+        const nextCfg = this.deps.configStore.load();
         let changed = false;
-        for (const srv of cfg.mcpServers) {
+        for (const srv of nextCfg.mcpServers) {
           if (srv.name === targetName || srv.id === targetName) {
             srv.enabled = enable;
             changed = true;
           }
         }
         if (changed) {
-          this.deps.configStore.save(cfg);
-          await this.deps.mcpManager.syncServers(cfg.mcpServers);
+          this.deps.configStore.save(nextCfg);
+          await this.deps.mcpManager.syncServers(nextCfg.mcpServers);
           this.broadcastSse('mcp.status.changed', { name: targetName, enabled: enable });
           this.deps.onDesktopStateChanged();
         }
@@ -1003,6 +1052,10 @@ export class RemoteControlServer {
       }
 
       if (pathname === '/api/experimental/fs/write' && method === 'POST') {
+        if (!cfg.remote.allowFileWrite) {
+          this.sendJson(res, 403, { message: 'Remote direct file writes are disabled on desktop.' });
+          return;
+        }
         const root = this.resolveWorkspaceDir(requestedDir, false);
         const rel = url.searchParams.get('path')?.trim() || '';
         const target = this.guardPath(root, rel);
@@ -1070,16 +1123,27 @@ export class RemoteControlServer {
 
       // --- PTY (Remote Terminal) ---
       if (pathname === '/api/pty' && method === 'GET') {
+        if (!cfg.remote.allowTerminal) {
+          this.sendJson(res, 200, { data: [] });
+          return;
+        }
         this.sendJson(res, 200, { data: this.ptyManager.list() });
         return;
       }
 
       if (pathname === '/api/pty' && method === 'POST') {
+        if (!cfg.remote.allowTerminal) {
+          this.sendJson(res, 403, { message: 'Remote terminal access is disabled on desktop.' });
+          return;
+        }
         const body = await this.readJsonBody(req);
-        const cwd =
-          typeof body.cwd === 'string' && body.cwd.trim()
-            ? body.cwd.trim()
-            : this.resolveWorkspaceDir(requestedDir, false);
+        const workspaceRoot = this.resolveWorkspaceDir(requestedDir, false);
+        const requestedCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : '';
+        const cwd = requestedCwd ? this.guardPath(workspaceRoot, requestedCwd) : workspaceRoot;
+        if (!cwd) {
+          this.sendJson(res, 403, { message: 'Terminal working directory must be inside the workspace.' });
+          return;
+        }
         const title = typeof body.title === 'string' ? body.title : undefined;
         const created = this.ptyManager.create(cwd, title);
         this.sendJson(res, 200, { data: created });
@@ -1088,6 +1152,10 @@ export class RemoteControlServer {
 
       const ptyMatch = pathname.match(/^\/api\/pty\/([^/]+)$/);
       if (ptyMatch) {
+        if (!cfg.remote.allowTerminal) {
+          this.sendJson(res, 403, { message: 'Remote terminal access is disabled on desktop.' });
+          return;
+        }
         const ptyId = decodeURIComponent(ptyMatch[1]);
         if (method === 'PUT') {
           const body = await this.readJsonBody(req);
@@ -1112,30 +1180,50 @@ export class RemoteControlServer {
 
       this.sendJson(res, 404, { message: `Unknown route: ${method} ${pathname}` });
     } catch (err) {
+      const status =
+        err && typeof err === 'object' && 'statusCode' in err && typeof err.statusCode === 'number'
+          ? err.statusCode
+          : 500;
       const msg = err instanceof Error ? err.message : 'Internal server error';
-      this.sendJson(res, 500, { message: msg });
+      this.sendJson(res, status, { message: msg });
     }
   }
 
   private resolveWorkspaceDir(requestedDir: string | undefined, openIfValid: boolean): string {
-    if (requestedDir && fs.existsSync(requestedDir) && fs.statSync(requestedDir).isDirectory()) {
-      if (openIfValid) {
-        const current = this.deps.agentEngine.getWorkspace();
-        if (!current || !this.samePath(current.path, requestedDir)) {
-          try {
-            this.deps.agentEngine.openWorkspace(requestedDir);
-            this.deps.onDesktopStateChanged();
-          } catch {
-            // Ignore
-          }
+    const active = this.deps.agentEngine.getWorkspace()?.path;
+    const recent = this.deps.configStore.load().recentWorkspaces.filter((d) => fs.existsSync(d));
+    const allowedDirs = Array.from(
+      new Set([active, ...recent].filter((d): d is string => Boolean(d && fs.existsSync(d))))
+    );
+
+    if (requestedDir) {
+      const matched = allowedDirs.find((dir) => this.samePath(dir, requestedDir));
+      if (!matched) {
+        const err = new Error('Requested workspace is not an approved Openmi Desktop workspace.') as Error & {
+          statusCode?: number;
+        };
+        err.statusCode = 403;
+        throw err;
+      }
+      if (openIfValid && (!active || !this.samePath(active, matched))) {
+        try {
+          this.deps.agentEngine.openWorkspace(matched);
+          this.deps.onDesktopStateChanged();
+        } catch {
+          // Ignore
         }
       }
-      return requestedDir;
+      return matched;
     }
-    const active = this.deps.agentEngine.getWorkspace()?.path;
+
     if (active && fs.existsSync(active)) return active;
-    const recent = this.deps.configStore.load().recentWorkspaces.find((d) => fs.existsSync(d));
-    return recent || os.homedir();
+    if (recent.length > 0) return recent[0];
+
+    const err = new Error('No workspace is open on Openmi Desktop. Open a project folder on desktop first.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 400;
+    throw err;
   }
 
   private guardPath(root: string, relPath: string): string | null {

@@ -5,6 +5,7 @@ import type {
   ByokProviderId,
   CheckpointRecord,
   PermissionMode,
+  SessionRecord,
   WorkspaceInfo,
 } from './types';
 import { CheckpointManager } from './checkpoints';
@@ -221,6 +222,9 @@ export class OpenmiAgentEngine {
     if (!this.guard) {
       throw new Error('Open a workspace before restoring a checkpoint.');
     }
+    if (this.activeTurn && !this.activeTurn.paused) {
+      throw new Error('Cannot undo while the AI is actively running. Pause or stop the current run first.');
+    }
     const result = this.checkpoints.undo(sessionId, checkpointId, this.guard);
     this.emit({
       type: 'checkpoint/restored',
@@ -292,12 +296,17 @@ export class OpenmiAgentEngine {
     const guard = this.guard!;
     const cfg = this.configStore.load();
     const provider = cfg.providers[providerId];
+    const systemPrompt = this.buildSystemPrompt(guard);
 
-    let history = this.sessionMessages.get(turn.sessionId) ?? [
-      { role: 'system', content: this.buildSystemPrompt(guard) },
-    ];
+    let history = this.sessionMessages.get(turn.sessionId);
+    if (!history) {
+      const saved = this.sessionStore.loadSession(turn.sessionId);
+      history = saved
+        ? reconstructMessagesFromSession(saved, systemPrompt, turn.turnId)
+        : [{ role: 'system', content: systemPrompt }];
+    }
     // Refresh system prompt in case permission mode or OPENMI.md changed
-    history[0] = { role: 'system', content: this.buildSystemPrompt(guard) };
+    history[0] = { role: 'system', content: systemPrompt };
     // Apply Android-style prior-turn tool output budgets (8k recent prior, 1.5k older prior)
     if (history.length > 1) {
       history = applyPriorTurnToolBudgets(history);
@@ -797,5 +806,90 @@ function buildFailureSignature(toolName: string, args: Record<string, unknown>, 
   const normalizedArgs = canonicalizeJson(args);
   const errHash = crypto.createHash('sha1').update(errorText.trim().slice(0, 500)).digest('hex');
   return `${toolName}|${normalizedArgs}|${errHash}`;
+}
+
+/**
+ * Reconstructs prior LLM conversation history from a persisted SessionRecord so reopened
+ * chats retain full conversational memory across app restarts and tab switches.
+ */
+export function reconstructMessagesFromSession(
+  record: SessionRecord,
+  systemPrompt: string,
+  excludeTurnId?: string
+): LlmMessage[] {
+  const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
+  let currentTurnId: string | null = null;
+  let skippingTurn = false;
+  let assistantTexts: string[] = [];
+  let toolSummaries: string[] = [];
+  const items = new Map<
+    string,
+    { itemType: string; label?: string; target?: string; content: string }
+  >();
+
+  const flushTurn = () => {
+    if (skippingTurn || !currentTurnId) return;
+    const parts: string[] = [];
+    if (toolSummaries.length > 0) {
+      parts.push(`[Actions taken in prior turn:\n${toolSummaries.join('\n')}]`);
+    }
+    const text = assistantTexts.join('\n\n').trim();
+    if (text) {
+      parts.push(text);
+    }
+    if (parts.length > 0) {
+      messages.push({ role: 'assistant', content: parts.join('\n\n') });
+    }
+    assistantTexts = [];
+    toolSummaries = [];
+    items.clear();
+  };
+
+  for (const ev of record.events) {
+    if (ev.type === 'turn/started') {
+      flushTurn();
+      currentTurnId = ev.turnId;
+      skippingTurn = Boolean(excludeTurnId && ev.turnId === excludeTurnId);
+      if (!skippingTurn && ev.prompt.trim()) {
+        messages.push({ role: 'user', content: ev.prompt });
+      }
+      continue;
+    }
+
+    if (skippingTurn || !currentTurnId) continue;
+
+    if (ev.type === 'item/started') {
+      items.set(ev.itemId, {
+        itemType: ev.itemType,
+        label: ev.label,
+        target: ev.target,
+        content: '',
+      });
+    } else if (ev.type === 'item/delta') {
+      const item = items.get(ev.itemId);
+      if (item) item.content += ev.chunk;
+    } else if (ev.type === 'item/completed') {
+      const item = items.get(ev.itemId);
+      if (!item) continue;
+      if (item.itemType === 'assistant') {
+        const body = (item.content || ev.output || '').trim();
+        if (body) assistantTexts.push(body);
+      } else if (item.itemType !== 'thought') {
+        const detail = (ev.summary || ev.output || '').trim().slice(0, 300);
+        toolSummaries.push(
+          `- ${item.label || item.itemType}${item.target ? `(${item.target})` : ''}: ${ev.status}${
+            detail ? ` — ${detail}` : ''
+          }`
+        );
+      }
+    } else if (ev.type === 'turn/completed') {
+      flushTurn();
+      currentTurnId = null;
+      skippingTurn = false;
+    }
+  }
+
+  flushTurn();
+  return messages;
 }
 

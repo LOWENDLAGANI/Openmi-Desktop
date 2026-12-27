@@ -54,15 +54,15 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-zinc-100 placeholder:text-zinc-400 focus:outline-none disabled:opacity-50"
         />
         <div className="flex items-center justify-between px-3 pb-2.5">
-          <div className="flex items-center gap-3 text-[11px] text-zinc-500">
+          <div className="flex items-center gap-3 text-xs text-zinc-400">
             <span className="inline-flex items-center gap-1">
               <CornerDownLeft className="w-3 h-3" />
               Enter to {isPaused ? 'redirect' : 'send'}
             </span>
-            <span className="font-mono-code text-zinc-600">/undo · /clear</span>
+            <span className="font-mono-code text-zinc-400">/undo · /clear</span>
           </div>
 
           <div className="flex items-center gap-2">

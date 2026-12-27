@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentEvent, SessionRecord, SessionSummary } from './agent/types';
+import { SecretBox } from './cryptoBox';
 
 interface SessionMetaLine {
   type: 'session/meta';
@@ -11,20 +12,59 @@ interface SessionMetaLine {
   createdAt: string;
 }
 
+const DEFAULT_FLUSH_INTERVAL_MS = 250;
+
+const IMMEDIATE_FLUSH_EVENTS = new Set<AgentEvent['type']>([
+  'turn/started',
+  'turn/completed',
+  'item/completed',
+  'checkpoint/saved',
+  'checkpoint/restored',
+]);
+
+export interface SessionStoreOptions {
+  secretBox?: SecretBox;
+  flushIntervalMs?: number;
+}
+
 /**
- * Local JSONL session persistence in %APPDATA%/Openmi/sessions/*.jsonl
+ * Local encrypted JSONL session persistence in %APPDATA%/Openmi/sessions/*.jsonl.
+ * - All newly written lines are encrypted at rest with AES-256-GCM (DEK wrapped by Electron safeStorage).
+ * - Legacy plaintext JSONL files remain readable for seamless upgrades.
+ * - Streaming `item/delta` events are coalesced in memory and flushed in batches to avoid
+ *   word-by-word synchronous disk writes during long responses.
  */
 export class SessionStore {
   public readonly sessionsDir: string;
+  private readonly secretBox: SecretBox;
+  private readonly flushIntervalMs: number;
+  private readonly pendingEvents = new Map<string, AgentEvent[]>();
+  private readonly flushTimers = new Map<string, NodeJS.Timeout>();
 
-  constructor(userDataDir: string) {
+  constructor(userDataDir: string, options?: SessionStoreOptions) {
     this.sessionsDir = path.join(userDataDir, 'sessions');
+    this.secretBox = options?.secretBox ?? new SecretBox(userDataDir);
+    this.flushIntervalMs = options?.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
     fs.mkdirSync(this.sessionsDir, { recursive: true });
   }
 
   private filePath(sessionId: string): string {
     const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
     return path.join(this.sessionsDir, `${safe}.jsonl`);
+  }
+
+  private encodeLine(payload: SessionMetaLine | AgentEvent): string {
+    return `${this.secretBox.encryptLine(JSON.stringify(payload))}\n`;
+  }
+
+  private decodeLine(rawLine: string): (SessionMetaLine | AgentEvent) | null {
+    const plain = this.secretBox.decryptLine(rawLine);
+    if (!plain) return null;
+    try {
+      return JSON.parse(plain) as SessionMetaLine | AgentEvent;
+    } catch {
+      return null;
+    }
   }
 
   createSession(workspacePath: string, title = 'New Session'): SessionSummary {
@@ -37,7 +77,7 @@ export class SessionStore {
       workspacePath,
       createdAt: now,
     };
-    fs.writeFileSync(this.filePath(sessionId), `${JSON.stringify(meta)}\n`, 'utf8');
+    fs.writeFileSync(this.filePath(sessionId), this.encodeLine(meta), { encoding: 'utf8', mode: 0o600 });
     return {
       sessionId,
       title,
@@ -60,20 +100,97 @@ export class SessionStore {
       workspacePath,
       createdAt: now,
     };
-    fs.writeFileSync(fp, `${JSON.stringify(meta)}\n`, 'utf8');
+    fs.writeFileSync(fp, this.encodeLine(meta), { encoding: 'utf8', mode: 0o600 });
   }
 
   appendEvent(sessionId: string, event: AgentEvent): void {
-    // Coalesce/skip tiny token deltas in JSONL? No — keep full fidelity except skip empty chunks
     if (event.type === 'item/delta' && !event.chunk) return;
+
+    let queue = this.pendingEvents.get(sessionId);
+    if (!queue) {
+      queue = [];
+      this.pendingEvents.set(sessionId, queue);
+    }
+
+    // Coalesce consecutive item/delta events for the same (turnId, itemId)
+    if (event.type === 'item/delta' && queue.length > 0) {
+      const last = queue[queue.length - 1];
+      if (
+        last.type === 'item/delta' &&
+        last.turnId === event.turnId &&
+        last.itemId === event.itemId
+      ) {
+        queue[queue.length - 1] = {
+          ...last,
+          chunk: last.chunk + event.chunk,
+        };
+      } else {
+        queue.push(event);
+      }
+    } else {
+      queue.push(event);
+    }
+
+    if (IMMEDIATE_FLUSH_EVENTS.has(event.type)) {
+      this.flush(sessionId);
+      return;
+    }
+
+    if (!this.flushTimers.has(sessionId)) {
+      const timer = setTimeout(() => {
+        this.flushTimers.delete(sessionId);
+        this.flushAsync(sessionId);
+      }, this.flushIntervalMs);
+      timer.unref?.();
+      this.flushTimers.set(sessionId, timer);
+    }
+  }
+
+  flush(sessionId: string): void {
+    const timer = this.flushTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.flushTimers.delete(sessionId);
+    }
+    const queue = this.pendingEvents.get(sessionId);
+    if (!queue || queue.length === 0) return;
+    this.pendingEvents.delete(sessionId);
+
     const fp = this.filePath(sessionId);
     if (!fs.existsSync(fp)) {
       this.ensureSession(sessionId, '');
     }
-    fs.appendFileSync(fp, `${JSON.stringify(event)}\n`, 'utf8');
+    const batch = queue.map((ev) => this.encodeLine(ev)).join('');
+    fs.appendFileSync(fp, batch, { encoding: 'utf8', mode: 0o600 });
+  }
+
+  private flushAsync(sessionId: string): void {
+    const queue = this.pendingEvents.get(sessionId);
+    if (!queue || queue.length === 0) return;
+    this.pendingEvents.delete(sessionId);
+
+    const fp = this.filePath(sessionId);
+    if (!fs.existsSync(fp)) {
+      this.ensureSession(sessionId, '');
+    }
+    const batch = queue.map((ev) => this.encodeLine(ev)).join('');
+    fs.appendFile(fp, batch, { encoding: 'utf8', mode: 0o600 }, () => {
+      // Best-effort async batch flush; structural events and flushAll() also write synchronously
+    });
+  }
+
+  flushAll(): void {
+    for (const sessionId of Array.from(this.pendingEvents.keys())) {
+      this.flush(sessionId);
+    }
+    for (const timer of this.flushTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.flushTimers.clear();
   }
 
   listSessions(): SessionSummary[] {
+    this.flushAll();
     if (!fs.existsSync(this.sessionsDir)) return [];
     const files = fs.readdirSync(this.sessionsDir).filter((f) => f.endsWith('.jsonl'));
     const summaries: SessionSummary[] = [];
@@ -88,6 +205,7 @@ export class SessionStore {
   }
 
   loadSession(sessionId: string): SessionRecord | null {
+    this.flush(sessionId);
     const fp = this.filePath(sessionId);
     if (!fs.existsSync(fp)) return null;
 
@@ -100,29 +218,26 @@ export class SessionStore {
     const events: AgentEvent[] = [];
 
     for (const line of lines) {
-      try {
-        const parsed = JSON.parse(line) as SessionMetaLine | AgentEvent;
-        if (parsed.type === 'session/meta') {
-          title = parsed.title || title;
-          workspacePath = parsed.workspacePath || workspacePath;
-          createdAt = parsed.createdAt || createdAt;
-          updatedAt = createdAt;
-          continue;
+      const parsed = this.decodeLine(line);
+      if (!parsed) continue;
+      if (parsed.type === 'session/meta') {
+        title = parsed.title || title;
+        workspacePath = parsed.workspacePath || workspacePath;
+        createdAt = parsed.createdAt || createdAt;
+        updatedAt = createdAt;
+        continue;
+      }
+      events.push(parsed);
+      if (parsed.type === 'turn/started') {
+        if (title === 'New Session' || title === 'Untitled Session') {
+          title = parsed.prompt.trim().slice(0, 64) || title;
         }
-        events.push(parsed);
-        if (parsed.type === 'turn/started') {
-          if (title === 'New Session' || title === 'Untitled Session') {
-            title = parsed.prompt.trim().slice(0, 64) || title;
-          }
-          updatedAt = parsed.timestamp || updatedAt;
-        } else if (parsed.type === 'checkpoint/saved') {
-          checkpointCount++;
-          updatedAt = parsed.timestamp || updatedAt;
-        } else if ('timestamp' in parsed && typeof parsed.timestamp === 'string') {
-          updatedAt = parsed.timestamp;
-        }
-      } catch {
-        // Skip malformed JSONL line
+        updatedAt = parsed.timestamp || updatedAt;
+      } else if (parsed.type === 'checkpoint/saved') {
+        checkpointCount++;
+        updatedAt = parsed.timestamp || updatedAt;
+      } else if ('timestamp' in parsed && typeof parsed.timestamp === 'string') {
+        updatedAt = parsed.timestamp;
       }
     }
 
@@ -142,6 +257,12 @@ export class SessionStore {
   }
 
   deleteSession(sessionId: string): void {
+    const timer = this.flushTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.flushTimers.delete(sessionId);
+    }
+    this.pendingEvents.delete(sessionId);
     const fp = this.filePath(sessionId);
     if (fs.existsSync(fp)) {
       fs.unlinkSync(fp);
@@ -164,27 +285,24 @@ export class SessionStore {
       let checkpointCount = 0;
 
       for (const line of lines) {
-        try {
-          const parsed = JSON.parse(line) as SessionMetaLine | AgentEvent;
-          if (parsed.type === 'session/meta') {
-            sessionId = parsed.sessionId || sessionId;
-            title = parsed.title || title;
-            workspacePath = parsed.workspacePath || workspacePath;
-            createdAt = parsed.createdAt || createdAt;
-            continue;
-          }
-          eventCount++;
-          if (parsed.type === 'turn/started' && (title === 'New Session' || title === 'Untitled Session')) {
-            title = parsed.prompt.trim().slice(0, 64) || title;
-          }
-          if (parsed.type === 'checkpoint/saved') {
-            checkpointCount++;
-          }
-          if ('timestamp' in parsed && typeof parsed.timestamp === 'string') {
-            updatedAt = parsed.timestamp;
-          }
-        } catch {
-          // Skip corrupt line
+        const parsed = this.decodeLine(line);
+        if (!parsed) continue;
+        if (parsed.type === 'session/meta') {
+          sessionId = parsed.sessionId || sessionId;
+          title = parsed.title || title;
+          workspacePath = parsed.workspacePath || workspacePath;
+          createdAt = parsed.createdAt || createdAt;
+          continue;
+        }
+        eventCount++;
+        if (parsed.type === 'turn/started' && (title === 'New Session' || title === 'Untitled Session')) {
+          title = parsed.prompt.trim().slice(0, 64) || title;
+        }
+        if (parsed.type === 'checkpoint/saved') {
+          checkpointCount++;
+        }
+        if ('timestamp' in parsed && typeof parsed.timestamp === 'string') {
+          updatedAt = parsed.timestamp;
         }
       }
 

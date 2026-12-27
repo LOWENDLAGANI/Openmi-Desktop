@@ -35,6 +35,7 @@ import { OpenmiLogo } from './OpenmiLogo';
 interface ActionFeedProps {
   workspace: WorkspaceInfo | null;
   turns: FeedTurn[];
+  undoDisabled?: boolean;
   onPickWorkspace: () => void;
   onUndoCheckpoint: (checkpointId: string) => void;
   onQuickPrompt: (prompt: string) => void;
@@ -247,6 +248,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
 export const ActionFeed: React.FC<ActionFeedProps> = ({
   workspace,
   turns,
+  undoDisabled = false,
   onPickWorkspace,
   onUndoCheckpoint,
   onQuickPrompt,
@@ -478,14 +480,19 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
                   <motion.button
                     key={cp.checkpointId}
                     type="button"
+                    disabled={undoDisabled}
                     initial={{ opacity: 0, scale: 0.9 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    whileHover={{ scale: 1.04 }}
-                    whileTap={{ scale: 0.95 }}
+                    whileHover={undoDisabled ? undefined : { scale: 1.04 }}
+                    whileTap={undoDisabled ? undefined : { scale: 0.95 }}
                     transition={SPRING_SNAPPY}
                     onClick={() => onUndoCheckpoint(cp.checkpointId)}
-                    title={`Restore exact bytes before: ${cp.summary}`}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] bg-[#111114] hover:bg-pink-500/15 border border-white/[0.08] hover:border-pink-500/40 text-zinc-300 hover:text-pink-200 transition-colors"
+                    title={
+                      undoDisabled
+                        ? 'Pause or stop the AI before undoing'
+                        : `Restore exact bytes before: ${cp.summary}`
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-[#111114] hover:bg-pink-500/15 disabled:opacity-40 disabled:cursor-not-allowed border border-white/[0.1] hover:border-pink-500/40 text-zinc-200 hover:text-pink-200 transition-colors"
                   >
                     <History className="w-3 h-3 text-pink-400" />
                     <span>/undo {cp.files[0]}</span>

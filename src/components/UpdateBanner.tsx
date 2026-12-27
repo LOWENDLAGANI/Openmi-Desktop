@@ -213,27 +213,36 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
 interface MandatoryUpdateOverlayProps {
   updater: UpdaterState | null;
+  onInstall: () => void;
   onRetry: () => void;
 }
 
 /**
- * Full-screen non-dismissible overlay shown when the Admin Panel enforces a minimum Desktop version
- * (`min_desktop_version` + `desktop_force_update`). Downloads and installs silently on launch
- * without requiring user approval.
+ * Full-screen overlay shown when the Admin Panel enforces a minimum Desktop version
+ * (`min_desktop_version` + `desktop_force_update`). Always requires explicit user action
+ * before downloading or launching the verified installer.
  */
 export const MandatoryUpdateOverlay: React.FC<MandatoryUpdateOverlayProps> = ({
   updater,
+  onInstall,
   onRetry,
 }) => {
   const active = updater !== null && updater.mandatory;
   const pct = Math.round((updater?.progress ?? 0) * 100);
   const targetVer = updater?.release?.version || updater?.minVersion || 'latest';
+  const isBusy =
+    updater?.status === 'checking' ||
+    updater?.status === 'downloading' ||
+    updater?.status === 'installing';
 
   return (
     <AnimatePresence>
       {active && updater && (
         <motion.div
           key="mandatory-update-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Required Openmi Desktop update"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -259,21 +268,23 @@ export const MandatoryUpdateOverlay: React.FC<MandatoryUpdateOverlayProps> = ({
 
             <h2 className="text-base font-semibold text-zinc-100">
               {updater.status === 'error'
-                ? 'Mandatory Update Failed'
+                ? 'Update Verification Failed'
                 : updater.status === 'installing'
-                  ? 'Installing Update…'
-                  : 'Updating Openmi Desktop Automatically'}
+                  ? 'Launching Verified Installer…'
+                  : updater.status === 'downloading'
+                    ? 'Downloading & Verifying Update…'
+                    : 'Update Required to Continue'}
             </h2>
 
-            <p className="mt-2 text-xs text-zinc-400 leading-relaxed">
+            <p className="mt-2 text-xs text-zinc-300 leading-relaxed">
               {updater.blockMessage ||
-                `Your administrator requires Openmi Desktop v${updater.minVersion} or newer. Installing the latest release automatically.`}
+                `Openmi Desktop v${updater.minVersion} or newer is required. Updates are verified with SHA-256 and digital signature checks and only install when you approve.`}
             </p>
 
             {updater.status === 'error' ? (
               <div className="mt-5 space-y-3">
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                  {updater.error || 'Could not download the latest GitHub Release.'}
+                  {updater.error || 'Could not download or verify the latest GitHub Release.'}
                 </div>
                 <div className="flex items-center justify-center gap-2">
                   <motion.button
@@ -284,7 +295,7 @@ export const MandatoryUpdateOverlay: React.FC<MandatoryUpdateOverlayProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-pink-500 to-purple-500 text-white text-xs font-semibold"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Retry Auto-Update</span>
+                    <span>Check Again</span>
                   </motion.button>
                   <button
                     type="button"
@@ -300,7 +311,7 @@ export const MandatoryUpdateOverlay: React.FC<MandatoryUpdateOverlayProps> = ({
                   </button>
                 </div>
               </div>
-            ) : (
+            ) : isBusy ? (
               <div className="mt-5 space-y-2.5">
                 <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden">
                   <motion.div
@@ -308,7 +319,7 @@ export const MandatoryUpdateOverlay: React.FC<MandatoryUpdateOverlayProps> = ({
                     initial={{ width: '8%' }}
                     animate={{
                       width:
-                        updater.status === 'installing' || updater.status === 'ready'
+                        updater.status === 'installing'
                           ? '100%'
                           : updater.status === 'downloading'
                             ? `${Math.max(5, pct)}%`
@@ -317,19 +328,46 @@ export const MandatoryUpdateOverlay: React.FC<MandatoryUpdateOverlayProps> = ({
                     transition={{ duration: 0.25 }}
                   />
                 </div>
-                <div className="flex items-center justify-center gap-2 text-xs text-zinc-400">
+                <div className="flex items-center justify-center gap-2 text-xs text-zinc-300">
                   <Loader2 className="w-3.5 h-3.5 text-pink-400 animate-spin" />
                   <span>
                     {updater.status === 'checking'
-                      ? 'Fetching latest GitHub Release…'
+                      ? 'Checking GitHub Releases…'
                       : updater.status === 'downloading'
-                        ? `Downloading installer… ${pct}%${
+                        ? `Downloading & verifying installer… ${pct}%${
                             updater.totalBytes > 0
                               ? ` (${formatBytes(updater.downloadedBytes)} / ${formatBytes(updater.totalBytes)})`
                               : ''
                           }`
-                        : 'Running silent installer… Openmi will relaunch shortly.'}
+                        : 'Opening verified installer… Follow the installer prompts to finish.'}
                   </span>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 space-y-3">
+                <div className="flex items-center justify-center gap-2">
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.03 }}
+                    whileTap={{ scale: 0.97 }}
+                    onClick={onInstall}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-pink-500 to-purple-500 text-white text-xs font-semibold shadow-[0_0_18px_rgba(236,72,153,0.3)]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{updater.status === 'ready' ? 'Launch Verified Installer' : 'Download & Install'}</span>
+                  </motion.button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void window.openmi.openExternal(
+                        updater.release?.htmlUrl || updater.downloadUrlFallback
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.1] text-xs text-zinc-200"
+                  >
+                    <span>Manual Download</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             )}

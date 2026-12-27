@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { McpServerStatus } from './agent/mcp';
 import type {
   AgentEvent,
+  ApprovalRequestEvent,
   ByokProviderId,
   CheckpointRecord,
   CloudCredits,
@@ -57,7 +58,9 @@ export interface OpenmiBridge {
   pauseTurn: (sessionId: string) => Promise<boolean>;
   resumeTurn: (sessionId: string, instruction?: string) => Promise<boolean>;
   cancelTurn: (sessionId: string) => Promise<boolean>;
+  getActiveTurn: () => Promise<{ sessionId: string; turnId: string; paused: boolean } | null>;
   respondApproval: (requestId: string, decision: 'approve' | 'reject') => Promise<boolean>;
+  getPendingApprovals: () => Promise<ApprovalRequestEvent[]>;
 
   // Checkpoints (/undo)
   listCheckpoints: (sessionId: string) => Promise<CheckpointRecord[]>;
@@ -137,8 +140,10 @@ const api: OpenmiBridge = {
   resumeTurn: (sessionId, instruction) =>
     ipcRenderer.invoke('turn/resume', { sessionId, instruction }),
   cancelTurn: (sessionId) => ipcRenderer.invoke('turn/cancel', { sessionId }),
+  getActiveTurn: () => ipcRenderer.invoke('turn/active'),
   respondApproval: (requestId, decision) =>
     ipcRenderer.invoke('approval/respond', { requestId, decision }),
+  getPendingApprovals: () => ipcRenderer.invoke('approval/pending'),
 
   listCheckpoints: (sessionId) => ipcRenderer.invoke('checkpoint/list', { sessionId }),
   undoCheckpoint: (sessionId, checkpointId) =>

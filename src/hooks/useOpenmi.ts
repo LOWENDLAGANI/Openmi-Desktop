@@ -19,9 +19,16 @@ import type {
   WorkspaceInfo,
 } from '../types/openmi';
 
+export interface ActiveTurnSummary {
+  sessionId: string;
+  turnId: string;
+  paused: boolean;
+}
+
 function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
   switch (event.type) {
     case 'turn/started': {
+      if (turns.some((t) => t.turnId === event.turnId)) return turns;
       return [
         ...turns,
         {
@@ -39,6 +46,7 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
     case 'item/started': {
       return turns.map((turn) => {
         if (turn.turnId !== event.turnId) return turn;
+        if (turn.items.some((item) => item.itemId === event.itemId)) return turn;
         const newItem: FeedItem = {
           itemId: event.itemId,
           itemType: event.itemType,
@@ -171,9 +179,8 @@ export function useOpenmi() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<FeedTurn[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointRecord[]>([]);
-  const [pendingApproval, setPendingApproval] = useState<ApprovalRequestEvent | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-  const [isPaused, setIsPaused] = useState(false);
+  const [activeTurn, setActiveTurn] = useState<ActiveTurnSummary | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequestEvent[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   // Openmi Cloud state
@@ -193,6 +200,24 @@ export function useOpenmi() {
 
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
+
+  const activeTurnRef = useRef<ActiveTurnSummary | null>(null);
+  activeTurnRef.current = activeTurn;
+
+  const isRunning = activeTurn !== null;
+  const isPaused = Boolean(activeTurn?.paused);
+  const runningSessionId = activeTurn?.sessionId ?? null;
+
+  // Prefer an approval for the currently viewed session; otherwise keep background approvals visible
+  // so switching tabs never hides or stalls an active approval prompt.
+  const pendingApproval =
+    pendingApprovals.find((req) => req.sessionId === activeSessionId) ??
+    pendingApprovals[0] ??
+    null;
+
+  const dismissToast = useCallback(() => {
+    setToast(null);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -247,14 +272,17 @@ export function useOpenmi() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [cfg, ws, sessList, ver, remStatus, updState] = await Promise.all([
-        window.openmi.getConfig(),
-        window.openmi.getWorkspace(),
-        window.openmi.listSessions(),
-        window.openmi.getAppVersion(),
-        window.openmi.remoteGetStatus().catch(() => null),
-        window.openmi.updaterGetState().catch(() => null),
-      ]);
+      const [cfg, ws, sessList, ver, remStatus, updState, liveTurn, liveApprovals] =
+        await Promise.all([
+          window.openmi.getConfig(),
+          window.openmi.getWorkspace(),
+          window.openmi.listSessions(),
+          window.openmi.getAppVersion(),
+          window.openmi.remoteGetStatus().catch(() => null),
+          window.openmi.updaterGetState().catch(() => null),
+          window.openmi.getActiveTurn().catch(() => null),
+          window.openmi.getPendingApprovals().catch(() => []),
+        ]);
       if (!mounted) return;
       setConfig(cfg);
       setWorkspace(ws);
@@ -262,6 +290,8 @@ export function useOpenmi() {
       setAppVersion(ver);
       if (remStatus) setRemoteStatus(remStatus);
       if (updState) setUpdaterState(updState);
+      if (liveTurn) setActiveTurn(liveTurn);
+      if (liveApprovals.length > 0) setPendingApprovals(liveApprovals);
 
       window.openmi
         .cloudCheckVersion()
@@ -274,30 +304,39 @@ export function useOpenmi() {
     })();
 
     const unsubscribe = window.openmi.onAgentEvent((event) => {
-      if (event.sessionId !== activeSessionRef.current) return;
-
+      // Always track global turn & approval lifecycle across all sessions,
+      // even when the user has switched to another chat tab.
       if (event.type === 'approval/request') {
-        setPendingApproval(event);
+        setPendingApprovals((prev) =>
+          prev.some((r) => r.requestId === event.requestId) ? prev : [...prev, event]
+        );
         return;
       }
 
       if (event.type === 'turn/started') {
-        setIsRunning(true);
-        setIsPaused(false);
+        setActiveTurn({ sessionId: event.sessionId, turnId: event.turnId, paused: false });
       } else if (event.type === 'turn/paused') {
-        setIsPaused(true);
+        setActiveTurn((prev) =>
+          prev && prev.turnId === event.turnId ? { ...prev, paused: true } : prev
+        );
       } else if (event.type === 'turn/resumed') {
-        setIsPaused(false);
+        setActiveTurn((prev) =>
+          prev && prev.turnId === event.turnId ? { ...prev, paused: false } : prev
+        );
       } else if (event.type === 'turn/completed') {
-        setIsRunning(false);
-        setIsPaused(false);
-        setPendingApproval(null);
+        setActiveTurn((prev) => (prev && prev.turnId === event.turnId ? null : prev));
+        setPendingApprovals((prev) => prev.filter((r) => r.sessionId !== event.sessionId));
         void refreshSessions();
-        void refreshCheckpoints(event.sessionId);
+        if (event.sessionId === activeSessionRef.current) {
+          void refreshCheckpoints(event.sessionId);
+        }
       } else if (event.type === 'checkpoint/saved' || event.type === 'checkpoint/restored') {
-        void refreshCheckpoints(event.sessionId);
+        if (event.sessionId === activeSessionRef.current) {
+          void refreshCheckpoints(event.sessionId);
+        }
       }
 
+      if (event.sessionId !== activeSessionRef.current) return;
       setTurns((prev) => applyEventToTurns(prev, event));
     });
 
@@ -319,10 +358,14 @@ export function useOpenmi() {
         window.openmi.getConfig(),
         window.openmi.getWorkspace(),
         window.openmi.listSessions(),
-      ]).then(([cfg, ws, sessList]) => {
+        window.openmi.getActiveTurn().catch(() => null),
+        window.openmi.getPendingApprovals().catch(() => []),
+      ]).then(([cfg, ws, sessList, liveTurn, liveApprovals]) => {
         setConfig(cfg);
         setWorkspace(ws);
         setSessions(sessList);
+        setActiveTurn(liveTurn);
+        setPendingApprovals(liveApprovals);
       });
     });
 
@@ -341,6 +384,10 @@ export function useOpenmi() {
   }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
 
   const pickWorkspace = useCallback(async () => {
+    if (activeTurnRef.current) {
+      showToast('Pause or stop the active run before switching project folders.');
+      return;
+    }
     const ws = await window.openmi.pickWorkspace();
     if (!ws) return;
     setWorkspace(ws);
@@ -350,13 +397,16 @@ export function useOpenmi() {
     setActiveSessionId(created.sessionId);
     setTurns([]);
     setCheckpoints([]);
-    setPendingApproval(null);
     await refreshSessions();
     showToast(`Locked PathGuard to ${ws.name}`);
   }, [refreshSessions, showToast]);
 
   const openWorkspace = useCallback(
     async (folderPath: string) => {
+      if (activeTurnRef.current) {
+        showToast('Pause or stop the active run before switching project folders.');
+        return;
+      }
       try {
         const ws = await window.openmi.openWorkspace(folderPath);
         setWorkspace(ws);
@@ -366,7 +416,6 @@ export function useOpenmi() {
         setActiveSessionId(created.sessionId);
         setTurns([]);
         setCheckpoints([]);
-        setPendingApproval(null);
         await refreshSessions();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to open folder');
@@ -395,7 +444,6 @@ export function useOpenmi() {
     setActiveSessionId(created.sessionId);
     setTurns([]);
     setCheckpoints([]);
-    setPendingApproval(null);
     await refreshSessions();
   }, [pickWorkspace, refreshSessions, workspace]);
 
@@ -404,13 +452,14 @@ export function useOpenmi() {
       const record = await window.openmi.loadSession(sessionId);
       if (!record) return;
       setActiveSessionId(record.sessionId);
+      activeSessionRef.current = record.sessionId;
       let rebuilt: FeedTurn[] = [];
       for (const ev of record.events) {
         rebuilt = applyEventToTurns(rebuilt, ev);
       }
       setTurns(rebuilt);
-      setPendingApproval(null);
-      if (record.summary.workspacePath) {
+      // Do NOT clear pendingApprovals or mutate the active workspace while a background turn is running
+      if (!activeTurnRef.current && record.summary.workspacePath) {
         try {
           const ws = await window.openmi.openWorkspace(record.summary.workspacePath);
           setWorkspace(ws);
@@ -425,6 +474,10 @@ export function useOpenmi() {
 
   const deleteSession = useCallback(
     async (sessionId: string) => {
+      if (activeTurnRef.current?.sessionId === sessionId) {
+        showToast('Stop the running session before deleting it.');
+        return;
+      }
       await window.openmi.deleteSession(sessionId);
       if (activeSessionId === sessionId) {
         setActiveSessionId(null);
@@ -433,7 +486,7 @@ export function useOpenmi() {
       }
       await refreshSessions();
     },
-    [activeSessionId, refreshSessions]
+    [activeSessionId, refreshSessions, showToast]
   );
 
   const updateConfig = useCallback(async (next: OpenmiConfig) => {
@@ -463,14 +516,22 @@ export function useOpenmi() {
 
       // Built-in slash command: /undo
       if (trimmed === '/undo') {
+        if (activeTurnRef.current && !activeTurnRef.current.paused) {
+          showToast('Pause or stop the active run before undoing.');
+          return;
+        }
         const latest = checkpoints.find((c) => !c.undone);
         if (!latest || !activeSessionId) {
           showToast('No checkpoint available to undo');
           return;
         }
-        const res = await window.openmi.undoCheckpoint(activeSessionId, latest.checkpointId);
-        showToast(`Restored exact bytes for ${res.restoredFiles.join(', ')}`);
-        await refreshCheckpoints(activeSessionId);
+        try {
+          const res = await window.openmi.undoCheckpoint(activeSessionId, latest.checkpointId);
+          showToast(`Restored exact bytes for ${res.restoredFiles.join(', ')}`);
+          await refreshCheckpoints(activeSessionId);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Undo failed');
+        }
         return;
       }
 
@@ -494,10 +555,15 @@ export function useOpenmi() {
         await refreshSessions();
       }
 
-      // If currently paused, treat prompt as a takeover redirect!
-      if (isPaused) {
+      // If currently paused on this session, treat prompt as a takeover redirect!
+      if (activeTurnRef.current?.paused && activeTurnRef.current.sessionId === sessionId) {
         await window.openmi.resumeTurn(sessionId, trimmed);
         showToast('Redirected paused run');
+        return;
+      }
+
+      if (activeTurnRef.current) {
+        showToast('Another chat is currently running. Switch to it or stop it first.');
         return;
       }
 
@@ -517,7 +583,6 @@ export function useOpenmi() {
       activeSessionId,
       checkpoints,
       config,
-      isPaused,
       newSession,
       refreshCheckpoints,
       refreshSessions,
@@ -527,24 +592,26 @@ export function useOpenmi() {
   );
 
   const togglePause = useCallback(async () => {
-    if (!activeSessionId || !isRunning) return;
-    if (isPaused) {
-      await window.openmi.resumeTurn(activeSessionId);
+    const targetSessionId = activeTurnRef.current?.sessionId;
+    if (!targetSessionId) return;
+    if (activeTurnRef.current?.paused) {
+      await window.openmi.resumeTurn(targetSessionId);
     } else {
-      await window.openmi.pauseTurn(activeSessionId);
+      await window.openmi.pauseTurn(targetSessionId);
     }
-  }, [activeSessionId, isPaused, isRunning]);
+  }, []);
 
   const cancelRun = useCallback(async () => {
-    if (!activeSessionId || !isRunning) return;
-    await window.openmi.cancelTurn(activeSessionId);
-  }, [activeSessionId, isRunning]);
+    const targetSessionId = activeTurnRef.current?.sessionId;
+    if (!targetSessionId) return;
+    await window.openmi.cancelTurn(targetSessionId);
+  }, []);
 
   const respondApproval = useCallback(
     async (decision: 'approve' | 'reject') => {
       if (!pendingApproval) return;
       const reqId = pendingApproval.requestId;
-      setPendingApproval(null);
+      setPendingApprovals((prev) => prev.filter((r) => r.requestId !== reqId));
       await window.openmi.respondApproval(reqId, decision);
     },
     [pendingApproval]
@@ -553,6 +620,10 @@ export function useOpenmi() {
   const undoCheckpoint = useCallback(
     async (checkpointId: string) => {
       if (!activeSessionId) return;
+      if (activeTurnRef.current && !activeTurnRef.current.paused) {
+        showToast('Cannot undo while the AI is actively running. Pause or stop it first.');
+        return;
+      }
       try {
         const res = await window.openmi.undoCheckpoint(activeSessionId, checkpointId);
         await refreshCheckpoints(activeSessionId);
@@ -594,12 +665,15 @@ export function useOpenmi() {
     config,
     sessions,
     activeSessionId,
+    runningSessionId,
     turns,
     checkpoints,
     pendingApproval,
+    pendingApprovals,
     isRunning,
     isPaused,
     toast,
+    dismissToast,
     cloudAuth,
     cloudCredits,
     cloudModels,

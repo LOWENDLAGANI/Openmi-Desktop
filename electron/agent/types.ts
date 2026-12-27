@@ -30,6 +30,7 @@ export interface CheckpointRecord {
   summary: string;
   files: string[];
   entries: CheckpointFileEntry[];
+  workspaceRoot?: string;
   undone?: boolean;
 }
 
@@ -162,6 +163,10 @@ export interface RemoteControlConfig {
   deviceName: string;
   customUrl: string;
   tunnelEnabled: boolean;
+  allowTerminal: boolean;
+  allowFileWrite: boolean;
+  allowPermissionElevation: boolean;
+  allowMcpControl: boolean;
 }
 
 export interface OpenmiConfig {

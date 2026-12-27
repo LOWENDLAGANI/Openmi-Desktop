@@ -26,6 +26,12 @@ interface RemoteControlModalProps {
   onClose: () => void;
   onToast: (msg: string) => void;
   onStatusUpdated: (status: RemoteStatus) => void;
+  onRequestConfirm?: (opts: {
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  }) => void;
 }
 
 export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
@@ -35,6 +41,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
   onClose,
   onToast,
   onStatusUpdated,
+  onRequestConfirm,
 }) => {
   const [pairing, setPairing] = useState<RemotePairingPayload | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,16 +51,38 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
   // Editable remote settings
   const [deviceName, setDeviceName] = useState('');
   const [portText, setPortText] = useState('4097');
+  const [bindHost, setBindHost] = useState('127.0.0.1');
   const [customUrl, setCustomUrl] = useState('');
   const [tunnelEnabled, setTunnelEnabled] = useState(false);
+  const [allowTerminal, setAllowTerminal] = useState(false);
+  const [allowFileWrite, setAllowFileWrite] = useState(false);
+  const [allowPermissionElevation, setAllowPermissionElevation] = useState(false);
+  const [allowMcpControl, setAllowMcpControl] = useState(false);
 
   useEffect(() => {
     if (!config?.remote) return;
     setDeviceName(config.remote.deviceName || '');
     setPortText(String(config.remote.port || 4097));
+    setBindHost(config.remote.bindHost || '127.0.0.1');
     setCustomUrl(config.remote.customUrl || '');
     setTunnelEnabled(Boolean(config.remote.tunnelEnabled));
+    setAllowTerminal(Boolean(config.remote.allowTerminal));
+    setAllowFileWrite(Boolean(config.remote.allowFileWrite));
+    setAllowPermissionElevation(Boolean(config.remote.allowPermissionElevation));
+    setAllowMcpControl(Boolean(config.remote.allowMcpControl));
   }, [config, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const generatePairing = useCallback(async () => {
     setBusy(true);
@@ -125,8 +154,13 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
       const next = await window.openmi.remoteUpdateConfig({
         deviceName: deviceName.trim() || 'Openmi Desktop',
         port: parsedPort,
+        bindHost,
         customUrl: customUrl.trim(),
         tunnelEnabled,
+        allowTerminal,
+        allowFileWrite,
+        allowPermissionElevation,
+        allowMcpControl,
       });
       onStatusUpdated(next);
       if (next.running) {
@@ -141,7 +175,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
     }
   };
 
-  const handleRotateSecret = async () => {
+  const executeRotateSecret = async () => {
     setBusy(true);
     try {
       const next = await window.openmi.remoteRotateSecret();
@@ -153,6 +187,20 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRotateSecret = () => {
+    if (onRequestConfirm) {
+      onRequestConfirm({
+        title: 'Revoke all paired devices?',
+        description:
+          'Rotating the server secret immediately disconnects all paired Android phones. You will need to scan a new QR code to reconnect.',
+        confirmLabel: 'Revoke All',
+        onConfirm: () => void executeRotateSecret(),
+      });
+      return;
+    }
+    void executeRotateSecret();
   };
 
   const copyText = async (key: string, value: string) => {
@@ -174,6 +222,9 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
       {open && (
         <motion.div
           key="remote-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Remote Control for Openmi Android"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -400,7 +451,24 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 mb-1">
+                  <label className="block text-[11px] text-zinc-300 mb-1">Network Binding</label>
+                  <select
+                    value={bindHost}
+                    onChange={(e) => setBindHost(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-lg bg-[#141419] border border-white/[0.08] text-xs text-zinc-100 focus:border-pink-500/50 focus:outline-none"
+                  >
+                    <option value="127.0.0.1">Localhost only (127.0.0.1 — Recommended with HTTPS Tunnel)</option>
+                    <option value="0.0.0.0">Local Network / LAN (0.0.0.0 — Unencrypted HTTP on Wi-Fi)</option>
+                  </select>
+                  {bindHost === '0.0.0.0' && (
+                    <p className="mt-1 text-[11px] text-amber-300">
+                      LAN mode serves unencrypted HTTP on your local network. Use only on trusted private Wi-Fi, or prefer Localhost + HTTPS Tunnel.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 mb-1">
                     <Link2 className="w-3 h-3" />
                     <span>Static Public URL (optional — Tailscale Funnel, Cloudflare, reverse proxy)</span>
                   </label>
@@ -423,11 +491,11 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                   <div className="text-xs">
                     <div className="flex items-center gap-1.5 text-zinc-200 font-medium">
                       <Globe className="w-3.5 h-3.5 text-purple-400" />
-                      <span>Expose over Internet via Cloudflare Quick Tunnel (`cloudflared`)</span>
+                      <span>Expose over encrypted HTTPS via Cloudflare Quick Tunnel (`cloudflared`)</span>
                     </div>
-                    <p className="text-[11px] text-zinc-500 mt-0.5">
-                      Connect from Android over cellular or remote Wi-Fi without port forwarding. Requires{' '}
-                      <span className="font-mono-code text-zinc-400">cloudflared</span> on PATH.
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Connect from Android over cellular or remote Wi-Fi with TLS encryption. Requires{' '}
+                      <span className="font-mono-code text-zinc-300">cloudflared</span> on PATH.
                     </p>
                     {status?.tunnelState === 'starting' && (
                       <p className="text-[11px] text-pink-300 mt-1">Starting internet tunnel…</p>
@@ -442,19 +510,67 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                     )}
                   </div>
                 </label>
+
+                {/* Least-Privilege Remote Permissions */}
+                <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                  <div className="text-[11px] font-semibold text-zinc-200">
+                    Connected Phone Permissions (Least Privilege)
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    By default, paired phones can chat, view files, and approve individual actions. High-risk PC controls stay off unless you explicitly enable them.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowTerminal}
+                        onChange={(e) => setAllowTerminal(e.target.checked)}
+                        className="accent-pink-500"
+                      />
+                      <span>Allow remote shell / PTY</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowFileWrite}
+                        onChange={(e) => setAllowFileWrite(e.target.checked)}
+                        className="accent-pink-500"
+                      />
+                      <span>Allow direct file writes</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowPermissionElevation}
+                        onChange={(e) => setAllowPermissionElevation(e.target.checked)}
+                        className="accent-pink-500"
+                      />
+                      <span>Allow switching to Trusted mode</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowMcpControl}
+                        onChange={(e) => setAllowMcpControl(e.target.checked)}
+                        className="accent-pink-500"
+                      />
+                      <span>Allow toggling MCP servers</span>
+                    </label>
+                  </div>
+                </div>
               </div>
 
               {/* Security / Revoke */}
               <div className="rounded-xl border border-white/[0.08] bg-[#09090B] px-4 py-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs text-zinc-400">
-                  <ShieldAlert className="w-4 h-4 text-zinc-500 shrink-0" />
+                <div className="flex items-center gap-2 text-xs text-zinc-300">
+                  <ShieldAlert className="w-4 h-4 text-zinc-400 shrink-0" />
                   <span>Rotating the server secret immediately disconnects all paired Android devices.</span>
                 </div>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleRotateSecret()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-500/35 text-[11px] text-zinc-300 hover:text-rose-200 shrink-0 transition-colors"
+                  onClick={handleRotateSecret}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-500/35 text-[11px] text-zinc-200 hover:text-rose-200 shrink-0 transition-colors"
                 >
                   <KeyRound className="w-3 h-3" />
                   <span>Revoke All</span>
