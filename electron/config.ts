@@ -38,8 +38,8 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     enabled: false,
     apiKey: '',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+    defaultModel: 'gemini-3.8-flash',
+    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-helium'],
   },
   openrouter: {
     id: 'openrouter',
@@ -56,8 +56,8 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     enabled: false,
     apiKey: '',
     baseUrl: 'https://api.groq.com/openai/v1',
-    defaultModel: 'llama-3.3-70b-versatile',
-    models: ['llama-3.3-70b-versatile', 'qwen-qwq-32b', 'openai/gpt-oss-120b'],
+    defaultModel: 'openai/gpt-oss-120b',
+    models: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
   },
   deepseek: {
     id: 'deepseek',
