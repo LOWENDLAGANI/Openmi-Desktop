@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type {
   CloudCredits,
   CloudModel,
@@ -11,6 +12,7 @@ export const OPENMI_SUPABASE_URL = 'https://umjlmqeghfrfpduhkits.supabase.co';
 export const OPENMI_PUBLISHABLE_KEY = 'sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db';
 export const OPENMI_APP_VERSION = '1.0.0';
 export const OPENMI_PAY_URL = 'https://www.openmi.space/pay';
+export const OPENMI_OAUTH_REDIRECT = 'openmi://auth-callback';
 
 export interface VersionGateResult {
   allowed: boolean;
@@ -18,6 +20,16 @@ export interface VersionGateResult {
   forceUpdate: boolean;
   downloadUrl: string;
   message: string;
+}
+
+interface PendingPkceState {
+  codeVerifier: string;
+  state: string;
+  expiresAt: number;
+}
+
+function toBase64Url(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 /**
@@ -28,9 +40,72 @@ export interface VersionGateResult {
 export class OpenmiCloudClient {
   private readonly configStore: ConfigStore;
   private refreshPromise: Promise<CloudSession | null> | null = null;
+  private pendingPkce: PendingPkceState | null = null;
 
   constructor(configStore: ConfigStore) {
     this.configStore = configStore;
+  }
+
+  beginOAuth(provider: 'google' | 'github'): string {
+    const codeVerifier = toBase64Url(crypto.randomBytes(64));
+    const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
+    const state = toBase64Url(crypto.randomBytes(32));
+    this.pendingPkce = {
+      codeVerifier,
+      state,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    };
+
+    const params = new URLSearchParams({
+      provider,
+      redirect_to: OPENMI_OAUTH_REDIRECT,
+      code_challenge: codeChallenge,
+      code_challenge_method: 's256',
+      state,
+    });
+    return `${OPENMI_SUPABASE_URL}/auth/v1/authorize?${params.toString()}`;
+  }
+
+  async handleOAuthCallback(callbackUrl: string): Promise<CloudSession> {
+    const parsed = new URL(callbackUrl);
+    if (parsed.hash && parsed.hash.includes('access_token=')) {
+      throw new Error('Implicit OAuth grant rejected; PKCE authorization code required.');
+    }
+
+    const errorParam = parsed.searchParams.get('error_description') || parsed.searchParams.get('error');
+    if (errorParam) {
+      throw new Error(`OAuth sign-in failed: ${errorParam}`);
+    }
+
+    const authCode = parsed.searchParams.get('code')?.trim();
+    if (!authCode) {
+      throw new Error('OAuth callback missing authorization code.');
+    }
+
+    const pending = this.pendingPkce;
+    this.pendingPkce = null;
+    if (!pending || Date.now() > pending.expiresAt) {
+      throw new Error('OAuth session expired. Please try signing in again.');
+    }
+
+    const returnedState = parsed.searchParams.get('state')?.trim();
+    if (returnedState && returnedState !== pending.state) {
+      throw new Error('OAuth state mismatch. Please retry sign-in.');
+    }
+
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/token?grant_type=pkce`, {
+      method: 'POST',
+      headers: this.baseHeaders(),
+      body: JSON.stringify({
+        auth_code: authCode,
+        code_verifier: pending.codeVerifier,
+      }),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new Error(String(data.error_description ?? data.msg ?? data.error ?? 'OAuth PKCE exchange failed'));
+    }
+    return this.persistAuthResponse(data);
   }
 
   private baseHeaders(accessToken?: string): Record<string, string> {

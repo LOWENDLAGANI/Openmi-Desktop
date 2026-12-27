@@ -43,10 +43,19 @@ export async function streamLlmStep(options: {
   provider?: ByokProviderConfig;
   cloudClient: OpenmiCloudClient;
   messages: LlmMessage[];
+  extraTools?: ToolDefinition[];
   callbacks: StreamCallbacks;
 }): Promise<StreamTurnResult> {
+  const allTools: ToolDefinition[] = [...AGENT_TOOLS, ...(options.extraTools ?? [])];
+
   if (options.source === 'cloud') {
-    return streamOpenmiCloud(options.cloudClient, options.model, options.messages, options.callbacks);
+    return streamOpenmiCloud(
+      options.cloudClient,
+      options.model,
+      options.messages,
+      allTools,
+      options.callbacks
+    );
   }
 
   const provider = options.provider;
@@ -61,9 +70,9 @@ export async function streamLlmStep(options: {
   }
 
   if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
-    return streamAnthropic(provider, options.model, options.messages, options.callbacks);
+    return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks);
   }
-  return streamOpenAiCompatible(provider, options.model, options.messages, options.callbacks);
+  return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks);
 }
 
 /**
@@ -74,6 +83,7 @@ async function streamOpenmiCloud(
   cloudClient: OpenmiCloudClient,
   model: string,
   messages: LlmMessage[],
+  tools: ToolDefinition[],
   callbacks: StreamCallbacks
 ): Promise<StreamTurnResult> {
   const session = await cloudClient.ensureValidSession();
@@ -103,7 +113,7 @@ async function streamOpenmiCloud(
       body: JSON.stringify({
         model,
         messages,
-        tools: AGENT_TOOLS,
+        tools,
       }),
       signal: callbacks.signal,
     });
@@ -168,6 +178,7 @@ async function streamOpenAiCompatible(
   provider: ByokProviderConfig,
   model: string,
   messages: LlmMessage[],
+  tools: ToolDefinition[],
   callbacks: StreamCallbacks
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -188,7 +199,7 @@ async function streamOpenAiCompatible(
     body: JSON.stringify({
       model,
       messages,
-      tools: AGENT_TOOLS,
+      tools,
       stream: true,
     }),
     signal: callbacks.signal,
@@ -256,6 +267,7 @@ async function streamAnthropic(
   provider: ByokProviderConfig,
   model: string,
   messages: LlmMessage[],
+  tools: ToolDefinition[],
   callbacks: StreamCallbacks
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/messages`;
@@ -295,7 +307,7 @@ async function streamAnthropic(
     }
   }
 
-  const anthropicTools = AGENT_TOOLS.map((t: ToolDefinition) => ({
+  const anthropicTools = tools.map((t: ToolDefinition) => ({
     name: t.function.name,
     description: t.function.description,
     input_schema: t.function.parameters,

@@ -17,6 +17,7 @@ import type {
   CloudCredits,
   CloudProviderInfo,
   McpServerConfig,
+  McpServerStatus,
   OpenmiConfig,
 } from '../types/openmi';
 
@@ -63,15 +64,32 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // MCP add form
+  // Cloud BYOK add form
+  const [showAddCloudByok, setShowAddCloudByok] = useState(false);
+  const [cbName, setCbName] = useState('');
+  const [cbPreset, setCbPreset] = useState('openai');
+  const [cbBaseUrl, setCbBaseUrl] = useState('https://api.openai.com/v1');
+  const [cbApiKey, setCbApiKey] = useState('');
+  const [cbModels, setCbModels] = useState('gpt-4.1');
+  const [cbBusy, setCbBusy] = useState(false);
+
+  // MCP add form & live runtime statuses
   const [mcpName, setMcpName] = useState('');
   const [mcpCommand, setMcpCommand] = useState('');
   const [mcpArgs, setMcpArgs] = useState('');
+  const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
+  const [mcpSyncing, setMcpSyncing] = useState(false);
 
   useEffect(() => {
     if (config) {
       setDraft(JSON.parse(JSON.stringify(config)) as OpenmiConfig);
       setSelectedProvider(config.activeProvider);
+    }
+    if (open) {
+      window.openmi
+        .mcpGetStatus()
+        .then(setMcpStatuses)
+        .catch(() => undefined);
     }
   }, [config, open]);
 
@@ -120,6 +138,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     );
   };
 
+  const handleOAuth = async (provider: 'google' | 'github') => {
+    setAuthError(null);
+    try {
+      await window.openmi.cloudStartOAuth(provider);
+      onToast(`Opened ${provider === 'google' ? 'Google' : 'GitHub'} sign-in in your browser`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to start OAuth sign-in');
+    }
+  };
+
   const handleCloudAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthBusy(true);
@@ -150,6 +178,33 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   };
 
+  const handleAddCloudByok = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cbName.trim() || !cbBaseUrl.trim() || !cbApiKey.trim()) return;
+    setCbBusy(true);
+    try {
+      await window.openmi.cloudAddProvider({
+        preset: cbPreset,
+        name: cbName.trim(),
+        baseUrl: cbBaseUrl.trim(),
+        apiKey: cbApiKey.trim(),
+        models: cbModels
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      setCbName('');
+      setCbApiKey('');
+      setShowAddCloudByok(false);
+      await onRefreshCloud();
+      onToast('Synced BYOK provider to Openmi Cloud');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to sync provider');
+    } finally {
+      setCbBusy(false);
+    }
+  };
+
   const handleSignOut = async () => {
     await window.openmi.cloudSignOut();
     await onRefreshCloud();
@@ -174,7 +229,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setMcpCommand('');
     setMcpArgs('');
     await onSaveConfig(next);
-    onToast(`Added MCP server "${entry.name}"`);
+    setMcpSyncing(true);
+    try {
+      const statuses = await window.openmi.mcpSync();
+      setMcpStatuses(statuses);
+      onToast(`Connected MCP server "${entry.name}"`);
+    } finally {
+      setMcpSyncing(false);
+    }
   };
 
   const handleDeleteMcp = async (id: string) => {
@@ -184,6 +246,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     };
     setDraft(next);
     await onSaveConfig(next);
+    const statuses = await window.openmi.mcpSync();
+    setMcpStatuses(statuses);
+  };
+
+  const handleSyncMcp = async () => {
+    setMcpSyncing(true);
+    try {
+      const statuses = await window.openmi.mcpSync();
+      setMcpStatuses(statuses);
+      onToast('Synced MCP servers');
+    } finally {
+      setMcpSyncing(false);
+    }
   };
 
   return (
@@ -355,97 +430,120 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           {tab === 'cloud' && (
             <div className="space-y-4">
               {!cloudAuth.signedIn ? (
-                <form
-                  onSubmit={handleCloudAuth}
-                  className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-3"
-                >
-                  <div className="flex items-center gap-1.5">
-                    {(
-                      [
-                        ['signin', 'Sign In'],
-                        ['signup', 'Sign Up'],
-                        ['quick', 'Quick Code'],
-                      ] as const
-                    ).map(([m, label]) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => {
-                          setAuthMode(m);
-                          setAuthError(null);
-                        }}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                          authMode === m
-                            ? 'bg-pink-500/20 text-pink-200 border border-pink-500/40'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-3.5">
+                  {/* OAuth PKCE Buttons (openmi://auth-callback) */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleOAuth('google')}
+                      className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium bg-[#111114] hover:bg-white/[0.07] border border-white/[0.09] text-zinc-100 transition-colors"
+                    >
+                      Continue with Google
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleOAuth('github')}
+                      className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium bg-[#111114] hover:bg-white/[0.07] border border-white/[0.09] text-zinc-100 transition-colors"
+                    >
+                      Continue with GitHub
+                    </button>
                   </div>
 
-                  {authMode === 'quick' ? (
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">
-                        8-Character Quick Login Code (from openmi.space/dashboard)
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={quickCode}
-                        onChange={(e) => setQuickCode(e.target.value)}
-                        placeholder="ABCD-1234"
-                        className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code uppercase text-zinc-100"
-                      />
+                  <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-zinc-600">
+                    <div className="flex-1 h-px bg-white/[0.07]" />
+                    <span>or</span>
+                    <div className="flex-1 h-px bg-white/[0.07]" />
+                  </div>
+
+                  <form onSubmit={handleCloudAuth} className="space-y-3">
+                    <div className="flex items-center gap-1.5">
+                      {(
+                        [
+                          ['signin', 'Sign In'],
+                          ['signup', 'Sign Up'],
+                          ['quick', 'Quick Code'],
+                        ] as const
+                      ).map(([m, label]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            setAuthMode(m);
+                            setAuthError(null);
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                            authMode === m
+                              ? 'bg-pink-500/20 text-pink-200 border border-pink-500/40'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
-                  ) : (
-                    <>
+
+                    {authMode === 'quick' ? (
                       <div>
-                        <label className="block text-[11px] text-zinc-400 mb-1">Email</label>
+                        <label className="block text-[11px] text-zinc-400 mb-1">
+                          8-Character Quick Login Code (from openmi.space/dashboard)
+                        </label>
                         <input
-                          type="email"
+                          type="text"
                           required
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder="you@example.com"
-                          className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
+                          value={quickCode}
+                          onChange={(e) => setQuickCode(e.target.value)}
+                          placeholder="ABCD-1234"
+                          className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code uppercase text-zinc-100"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-zinc-400 mb-1">Password</label>
-                        <input
-                          type="password"
-                          required
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
-                        />
+                    ) : (
+                      <>
+                        <div>
+                          <label className="block text-[11px] text-zinc-400 mb-1">Email</label>
+                          <input
+                            type="email"
+                            required
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="you@example.com"
+                            className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-zinc-400 mb-1">Password</label>
+                          <input
+                            type="password"
+                            required
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="••••••••"
+                            className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {authError && (
+                      <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                        {authError}
                       </div>
-                    </>
-                  )}
+                    )}
 
-                  {authError && (
-                    <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
-                      {authError}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={authBusy}
-                    className="w-full py-2 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 disabled:opacity-50"
-                  >
-                    {authBusy
-                      ? 'Connecting...'
-                      : authMode === 'quick'
-                        ? 'Exchange Quick Login Code'
-                        : authMode === 'signin'
-                          ? 'Sign In to Openmi Cloud'
-                          : 'Create Openmi Account'}
-                  </button>
-                </form>
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="w-full py-2 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 disabled:opacity-50"
+                    >
+                      {authBusy
+                        ? 'Connecting...'
+                        : authMode === 'quick'
+                          ? 'Exchange Quick Login Code'
+                          : authMode === 'signin'
+                            ? 'Sign In to Openmi Cloud'
+                            : 'Create Openmi Account'}
+                    </button>
+                  </form>
+                </div>
               ) : (
                 <>
                   {/* Signed-In Account & Token Wallet */}
@@ -529,16 +627,100 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       <span className="text-xs font-medium text-zinc-200">
                         Cloud-Synced BYOK Providers
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void window.openmi.openExternal('https://www.openmi.space/provider')
-                        }
-                        className="text-[11px] text-pink-300 hover:underline flex items-center gap-1"
-                      >
-                        Manage on Web <ExternalLink className="w-3 h-3" />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddCloudByok((v) => !v)}
+                          className="text-[11px] text-purple-300 hover:underline flex items-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" /> Add
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void window.openmi.openExternal('https://www.openmi.space/provider')
+                          }
+                          className="text-[11px] text-pink-300 hover:underline flex items-center gap-1"
+                        >
+                          Web <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
+
+                    {showAddCloudByok && (
+                      <form
+                        onSubmit={handleAddCloudByok}
+                        className="p-3 rounded-lg bg-[#111114] border border-white/[0.08] space-y-2"
+                      >
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            required
+                            value={cbName}
+                            onChange={(e) => setCbName(e.target.value)}
+                            placeholder="Label (e.g. My OpenAI)"
+                            className="px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs text-zinc-100"
+                          />
+                          <select
+                            value={cbPreset}
+                            onChange={(e) => {
+                              const p = e.target.value;
+                              setCbPreset(p);
+                              const urls: Record<string, string> = {
+                                openai: 'https://api.openai.com/v1',
+                                openrouter: 'https://openrouter.ai/api/v1',
+                                anthropic: 'https://api.anthropic.com/v1',
+                                gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+                                deepseek: 'https://api.deepseek.com/v1',
+                                groq: 'https://api.groq.com/openai/v1',
+                                custom: '',
+                              };
+                              setCbBaseUrl(urls[p] ?? '');
+                            }}
+                            className="px-2 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs text-zinc-100"
+                          >
+                            <option value="openai">OpenAI</option>
+                            <option value="openrouter">OpenRouter</option>
+                            <option value="anthropic">Anthropic</option>
+                            <option value="gemini">Google Gemini</option>
+                            <option value="deepseek">DeepSeek</option>
+                            <option value="groq">Groq</option>
+                            <option value="custom">Custom</option>
+                          </select>
+                        </div>
+                        <input
+                          type="text"
+                          required
+                          value={cbBaseUrl}
+                          onChange={(e) => setCbBaseUrl(e.target.value)}
+                          placeholder="Base URL"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs font-mono-code text-zinc-100"
+                        />
+                        <input
+                          type="password"
+                          required
+                          value={cbApiKey}
+                          onChange={(e) => setCbApiKey(e.target.value)}
+                          placeholder="API Key (encrypted server-side)"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs font-mono-code text-zinc-100"
+                        />
+                        <input
+                          type="text"
+                          value={cbModels}
+                          onChange={(e) => setCbModels(e.target.value)}
+                          placeholder="Models (comma-separated)"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs font-mono-code text-zinc-100"
+                        />
+                        <button
+                          type="submit"
+                          disabled={cbBusy}
+                          className="px-3 py-1.5 rounded-md text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 disabled:opacity-50"
+                        >
+                          {cbBusy ? 'Syncing...' : 'Save to Openmi Cloud'}
+                        </button>
+                      </form>
+                    )}
+
                     {cloudProviders.length === 0 ? (
                       <div className="text-xs text-zinc-500">
                         No cloud-synced BYOK providers yet.
@@ -579,7 +761,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           {tab === 'mcp' && (
             <div className="space-y-4">
               <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-2.5">
-                <div className="text-xs font-medium text-zinc-200">Add MCP Server</div>
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-medium text-zinc-200">Add MCP Stdio Server</div>
+                  <button
+                    type="button"
+                    disabled={mcpSyncing}
+                    onClick={() => void handleSyncMcp()}
+                    className="inline-flex items-center gap-1 text-[11px] text-purple-300 hover:text-purple-200 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${mcpSyncing ? 'animate-spin' : ''}`} />
+                    Reconnect
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={mcpName}
@@ -607,7 +800,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add Server
+                  Add & Connect
                 </button>
               </div>
 
@@ -617,26 +810,59 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     No MCP servers configured in ~/.openmi/config.toml.
                   </div>
                 ) : (
-                  draft.mcpServers.map((srv) => (
-                    <div
-                      key={srv.id}
-                      className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#09090B] border border-white/[0.08]"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-zinc-200">{srv.name}</div>
-                        <div className="text-[11px] font-mono-code text-zinc-500 truncate">
-                          {srv.command} {srv.args.join(' ')}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteMcp(srv.id)}
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/15"
+                  draft.mcpServers.map((srv) => {
+                    const st = mcpStatuses.find((s) => s.id === srv.id);
+                    const badge =
+                      st?.status === 'connected' ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          connected · {st.toolCount} tools
+                        </span>
+                      ) : st?.status === 'error' ? (
+                        <span
+                          title={st.error}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                        >
+                          error
+                        </span>
+                      ) : st?.status === 'connecting' ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300">
+                          connecting...
+                        </span>
+                      ) : (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400">
+                          offline
+                        </span>
+                      );
+
+                    return (
+                      <div
+                        key={srv.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#09090B] border border-white/[0.08]"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-medium text-zinc-200">{srv.name}</span>
+                            {badge}
+                          </div>
+                          <div className="text-[11px] font-mono-code text-zinc-500 truncate mt-0.5">
+                            {srv.command} {srv.args.join(' ')}
+                          </div>
+                          {st?.error && (
+                            <div className="text-[10px] text-rose-400 truncate mt-0.5">
+                              {st.error}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteMcp(srv.id)}
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/15 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>

@@ -284,11 +284,21 @@ export function useOpenmi() {
       setTurns((prev) => applyEventToTurns(prev, event));
     });
 
+    const unsubscribeCloud = window.openmi.onCloudAuthUpdated((ev) => {
+      if (ev.ok && ev.signedIn) {
+        showToast(`Signed in to Openmi Cloud${ev.email ? ` as ${ev.email}` : ''}`);
+        void refreshCloudData();
+      } else if (ev.error) {
+        showToast(ev.error);
+      }
+    });
+
     return () => {
       mounted = false;
       unsubscribe();
+      unsubscribeCloud();
     };
-  }, [refreshCheckpoints, refreshCloudData, refreshSessions]);
+  }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
 
   const pickWorkspace = useCallback(async () => {
     const ws = await window.openmi.pickWorkspace();

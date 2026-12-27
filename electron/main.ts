@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { CheckpointManager } from './agent/checkpoints';
 import { OpenmiAgentEngine } from './agent/engine';
+import { McpManager } from './agent/mcp';
 import type { AgentEvent, ByokProviderId, OpenmiConfig, PermissionMode } from './agent/types';
 import { OPENMI_APP_VERSION, OpenmiCloudClient } from './cloud';
 import { ConfigStore } from './config';
@@ -13,12 +14,56 @@ let configStore: ConfigStore;
 let cloudClient: OpenmiCloudClient;
 let sessionStore: SessionStore;
 let checkpoints: CheckpointManager;
+let mcpManager: McpManager;
 let agentEngine: OpenmiAgentEngine;
 
-function getLaunchWorkspaceArg(): string | null {
-  const args = process.argv.slice(app.isPackaged ? 1 : 2);
+// Register openmi:// custom URL protocol for Google & GitHub OAuth PKCE callbacks
+if (process.defaultApp && process.argv.length >= 2) {
+  app.setAsDefaultProtocolClient('openmi', process.execPath, [path.resolve(process.argv[1])]);
+} else {
+  app.setAsDefaultProtocolClient('openmi');
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+function findDeepLinkInArgv(argv: string[]): string | null {
+  for (const arg of argv) {
+    if (typeof arg === 'string' && arg.startsWith('openmi://')) {
+      return arg;
+    }
+  }
+  return null;
+}
+
+async function processDeepLink(url: string): Promise<void> {
+  if (!url.startsWith('openmi://auth-callback')) return;
+  try {
+    const session = await cloudClient.handleOAuthCallback(url);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('openmi:cloud-auth-updated', {
+        ok: true,
+        signedIn: true,
+        email: session.email ?? null,
+        userId: session.userId ?? null,
+      });
+    }
+  } catch (err) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('openmi:cloud-auth-updated', {
+        ok: false,
+        error: err instanceof Error ? err.message : 'OAuth sign-in failed',
+      });
+    }
+  }
+}
+
+function getLaunchWorkspaceArg(argv: string[] = process.argv): string | null {
+  const args = argv.slice(app.isPackaged ? 1 : 2);
   for (const arg of args) {
-    if (!arg || arg.startsWith('-')) continue;
+    if (!arg || arg.startsWith('-') || arg.startsWith('openmi://')) continue;
     const resolved = path.resolve(arg);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
       return resolved;
@@ -173,9 +218,23 @@ function registerIpcHandlers(): void {
     return true;
   });
 
-  // --- Config (~/.openmi/config.toml) ---
+  // --- Config (~/.openmi/config.toml) & MCP Runtime ---
   ipcMain.handle('config/get', () => configStore.load());
-  ipcMain.handle('config/save', (_e, config: OpenmiConfig) => configStore.save(config));
+  ipcMain.handle('config/save', async (_e, config: OpenmiConfig) => {
+    const saved = configStore.save(config);
+    void mcpManager.syncServers(saved.mcpServers);
+    return saved;
+  });
+
+  ipcMain.handle('mcp/status', () => {
+    const cfg = configStore.load();
+    return mcpManager.getStatuses(cfg.mcpServers);
+  });
+
+  ipcMain.handle('mcp/sync', async () => {
+    const cfg = configStore.load();
+    return mcpManager.syncServers(cfg.mcpServers);
+  });
 
   // --- Openmi Cloud ---
   ipcMain.handle('cloud/getState', async () => {
@@ -185,6 +244,12 @@ function registerIpcHandlers(): void {
       email: session?.email ?? null,
       userId: session?.userId ?? null,
     };
+  });
+
+  ipcMain.handle('cloud/startOAuth', async (_e, provider: 'google' | 'github') => {
+    const authorizeUrl = cloudClient.beginOAuth(provider);
+    await shell.openExternal(authorizeUrl);
+    return { started: true };
   });
 
   ipcMain.handle('cloud/signInEmail', async (_e, params: { email: string; password: string }) => {
@@ -227,19 +292,54 @@ function registerIpcHandlers(): void {
   ipcMain.handle('cloud/checkVersion', () => cloudClient.checkClientVersion());
 }
 
+// Handle Windows/Linux deep-link callbacks & "Open with Openmi" launches when app is already open
+app.on('second-instance', (_event, argv) => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+  const deepLink = findDeepLinkInArgv(argv);
+  if (deepLink) {
+    void processDeepLink(deepLink);
+    return;
+  }
+  const folder = getLaunchWorkspaceArg(argv);
+  if (folder && agentEngine) {
+    try {
+      agentEngine.openWorkspace(folder);
+    } catch {
+      // Ignore
+    }
+  }
+});
+
+// Handle macOS open-url deep-link callbacks
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  void processDeepLink(url);
+});
+
 app.whenReady().then(() => {
   const userDataDir = app.getPath('userData');
   configStore = new ConfigStore(userDataDir);
   cloudClient = new OpenmiCloudClient(configStore);
   sessionStore = new SessionStore(userDataDir);
   checkpoints = new CheckpointManager(userDataDir);
+  mcpManager = new McpManager();
   agentEngine = new OpenmiAgentEngine(
     configStore,
     cloudClient,
     sessionStore,
     checkpoints,
+    mcpManager,
     broadcastAgentEvent
   );
+
+  // Sync configured MCP stdio servers in the background
+  const initialCfg = configStore.load();
+  if (initialCfg.mcpServers.length > 0) {
+    void mcpManager.syncServers(initialCfg.mcpServers);
+  }
 
   // Auto-open workspace if launched via "Open with Openmi" context menu
   const launchDir = getLaunchWorkspaceArg();
@@ -259,6 +359,10 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('before-quit', () => {
+  mcpManager?.shutdown();
 });
 
 app.on('window-all-closed', () => {

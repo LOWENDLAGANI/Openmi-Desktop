@@ -37,7 +37,7 @@ export interface ApprovalRequestEvent {
   type: 'approval/request';
   sessionId: string;
   requestId: string;
-  action: 'file_edit' | 'file_delete' | 'command';
+  action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool';
   target: string;
   reason: string;
   diff?: string;

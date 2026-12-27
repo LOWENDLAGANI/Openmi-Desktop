@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { McpServerStatus } from './agent/mcp';
 import type {
   AgentEvent,
   ByokProviderId,
@@ -18,6 +19,14 @@ export interface CloudAuthState {
   signedIn: boolean;
   email: string | null;
   userId: string | null;
+}
+
+export interface CloudAuthUpdateEvent {
+  ok: boolean;
+  signedIn?: boolean;
+  email?: string | null;
+  userId?: string | null;
+  error?: string;
 }
 
 export interface OpenmiBridge {
@@ -57,12 +66,15 @@ export interface OpenmiBridge {
   loadSession: (sessionId: string) => Promise<SessionRecord | null>;
   deleteSession: (sessionId: string) => Promise<boolean>;
 
-  // Config (~/.openmi/config.toml)
+  // Config (~/.openmi/config.toml) & MCP Runtime
   getConfig: () => Promise<OpenmiConfig>;
   saveConfig: (config: OpenmiConfig) => Promise<OpenmiConfig>;
+  mcpGetStatus: () => Promise<McpServerStatus[]>;
+  mcpSync: () => Promise<McpServerStatus[]>;
 
   // Openmi Cloud
   getCloudState: () => Promise<CloudAuthState>;
+  cloudStartOAuth: (provider: 'google' | 'github') => Promise<{ started: boolean }>;
   cloudSignInEmail: (email: string, password: string) => Promise<CloudAuthState>;
   cloudSignUpEmail: (
     email: string,
@@ -85,6 +97,7 @@ export interface OpenmiBridge {
 
   // Streaming Events
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void;
+  onCloudAuthUpdated: (listener: (event: CloudAuthUpdateEvent) => void) => () => void;
 }
 
 const api: OpenmiBridge = {
@@ -120,8 +133,11 @@ const api: OpenmiBridge = {
 
   getConfig: () => ipcRenderer.invoke('config/get'),
   saveConfig: (config) => ipcRenderer.invoke('config/save', config),
+  mcpGetStatus: () => ipcRenderer.invoke('mcp/status'),
+  mcpSync: () => ipcRenderer.invoke('mcp/sync'),
 
   getCloudState: () => ipcRenderer.invoke('cloud/getState'),
+  cloudStartOAuth: (provider) => ipcRenderer.invoke('cloud/startOAuth', provider),
   cloudSignInEmail: (email, password) =>
     ipcRenderer.invoke('cloud/signInEmail', { email, password }),
   cloudSignUpEmail: (email, password) =>
@@ -140,6 +156,15 @@ const api: OpenmiBridge = {
     ipcRenderer.on('openmi:event', wrapped);
     return () => {
       ipcRenderer.removeListener('openmi:event', wrapped);
+    };
+  },
+
+  onCloudAuthUpdated: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: CloudAuthUpdateEvent) =>
+      listener(payload);
+    ipcRenderer.on('openmi:cloud-auth-updated', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:cloud-auth-updated', wrapped);
     };
   },
 };

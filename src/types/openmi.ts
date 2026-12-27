@@ -1,4 +1,5 @@
-import type { OpenmiBridge, CloudAuthState } from '../../electron/preload';
+import type { OpenmiBridge, CloudAuthState, CloudAuthUpdateEvent } from '../../electron/preload';
+import type { McpServerStatus } from '../../electron/agent/mcp';
 import type {
   ActionItemType,
   AgentEvent,
@@ -27,11 +28,13 @@ export type {
   ByokProviderId,
   CheckpointRecord,
   CloudAuthState,
+  CloudAuthUpdateEvent,
   CloudCredits,
   CloudModel,
   CloudModelsResponse,
   CloudProviderInfo,
   McpServerConfig,
+  McpServerStatus,
   OpenmiBridge,
   OpenmiConfig,
   PermissionMode,

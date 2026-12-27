@@ -11,6 +11,7 @@ import { OpenmiCloudClient } from '../cloud';
 import { ConfigStore } from '../config';
 import { SessionStore } from '../sessions';
 import { streamLlmStep, type LlmMessage } from './llm';
+import { McpManager } from './mcp';
 import { PathGuard } from './pathGuard';
 import { executeTool, mapToolToActionType } from './tools';
 
@@ -25,7 +26,7 @@ interface ActiveTurnState {
 /**
  * Self-contained Codex-style Agent Engine running inside Electron's main process.
  * Zero external CLI dependencies: manages PathGuard, exact-byte checkpoints,
- * streaming LLM calls, live tool execution, pause/takeover, and approvals.
+ * MCP stdio servers, streaming LLM calls, live tool execution, pause/takeover, and approvals.
  */
 export class OpenmiAgentEngine {
   private guard: PathGuard | null = null;
@@ -41,6 +42,7 @@ export class OpenmiAgentEngine {
     private readonly cloudClient: OpenmiCloudClient,
     private readonly sessionStore: SessionStore,
     private readonly checkpoints: CheckpointManager,
+    private readonly mcpManager: McpManager,
     private readonly emitEvent: (event: AgentEvent) => void
   ) {}
 
@@ -262,6 +264,7 @@ export class OpenmiAgentEngine {
           provider,
           cloudClient: this.cloudClient,
           messages: history,
+          extraTools: this.mcpManager.getToolDefinitions(),
           callbacks: {
             signal: turn.abortController.signal,
             onThinkingDelta: (chunk) => {
@@ -388,57 +391,111 @@ export class OpenmiAgentEngine {
             timestamp: new Date().toISOString(),
           });
 
-          const toolRes = await executeTool(tc.name, tc.arguments, {
-            sessionId: turn.sessionId,
-            turnId: turn.turnId,
-            itemId,
-            guard,
-            checkpoints: this.checkpoints,
-            signal: turn.abortController.signal,
-            onDelta: (chunk) => {
-              this.emit({
-                type: 'item/delta',
-                sessionId: turn.sessionId,
-                turnId: turn.turnId,
-                itemId,
-                chunk,
-              });
-            },
-            onDiffProposed: (payload) => {
-              this.emit({
-                type: 'diff/proposed',
-                sessionId: turn.sessionId,
-                turnId: turn.turnId,
-                itemId,
-                ...payload,
-              });
-            },
-            onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
-              this.emit({
-                type: 'checkpoint/saved',
-                sessionId: turn.sessionId,
-                checkpointId,
-                timestamp,
-                summary,
-                files,
-              });
-            },
-            requestApproval: (req) => {
-              const requestId = `apr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-              this.emit({
-                type: 'approval/request',
-                sessionId: turn.sessionId,
-                requestId,
-                action: req.action,
-                target: req.target,
-                reason: req.reason,
-                diff: req.diff,
-              });
-              return new Promise<'approve' | 'reject'>((resolve) => {
-                this.pendingApprovals.set(requestId, { resolve });
-              });
-            },
-          });
+          const requestApproval = (req: {
+            action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool';
+            target: string;
+            reason: string;
+            diff?: string;
+          }) => {
+            const requestId = `apr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+            this.emit({
+              type: 'approval/request',
+              sessionId: turn.sessionId,
+              requestId,
+              action: req.action,
+              target: req.target,
+              reason: req.reason,
+              diff: req.diff,
+            });
+            return new Promise<'approve' | 'reject'>((resolve) => {
+              this.pendingApprovals.set(requestId, { resolve });
+            });
+          };
+
+          let toolRes: { ok: boolean; rejected?: boolean; output: string; summary: string };
+
+          if (this.mcpManager.isMcpTool(tc.name)) {
+            if (guard.permissionMode === 'read-only') {
+              toolRes = {
+                ok: false,
+                rejected: true,
+                output: `Blocked by PathGuard (read-only mode): cannot invoke MCP tool ${tc.name}`,
+                summary: `Blocked MCP tool (read-only)`,
+              };
+            } else {
+              let allowed = true;
+              if (guard.permissionMode === 'ask') {
+                const decision = await requestApproval({
+                  action: 'mcp_tool',
+                  target: `${tc.name}(${JSON.stringify(tc.arguments).slice(0, 120)})`,
+                  reason: `Invoke external MCP tool ${tc.name}`,
+                });
+                allowed = decision === 'approve';
+              }
+
+              if (!allowed) {
+                toolRes = {
+                  ok: false,
+                  rejected: true,
+                  output: `User rejected MCP tool call: ${tc.name}`,
+                  summary: `Rejected MCP tool`,
+                };
+              } else {
+                toolRes = await this.mcpManager.executeMcpTool(
+                  tc.name,
+                  tc.arguments,
+                  turn.abortController.signal
+                );
+                if (toolRes.output) {
+                  this.emit({
+                    type: 'item/delta',
+                    sessionId: turn.sessionId,
+                    turnId: turn.turnId,
+                    itemId,
+                    chunk: toolRes.output.slice(0, 4000),
+                  });
+                }
+              }
+            }
+          } else {
+            toolRes = await executeTool(tc.name, tc.arguments, {
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              itemId,
+              guard,
+              checkpoints: this.checkpoints,
+              signal: turn.abortController.signal,
+              onDelta: (chunk) => {
+                this.emit({
+                  type: 'item/delta',
+                  sessionId: turn.sessionId,
+                  turnId: turn.turnId,
+                  itemId,
+                  chunk,
+                });
+              },
+              onDiffProposed: (payload) => {
+                this.emit({
+                  type: 'diff/proposed',
+                  sessionId: turn.sessionId,
+                  turnId: turn.turnId,
+                  itemId,
+                  ...payload,
+                });
+              },
+              onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
+                this.emit({
+                  type: 'checkpoint/saved',
+                  sessionId: turn.sessionId,
+                  checkpointId,
+                  timestamp,
+                  summary,
+                  files,
+                });
+              },
+              requestApproval,
+            });
+          }
 
           this.emit({
             type: 'item/completed',
