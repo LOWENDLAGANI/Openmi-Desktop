@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type {
   AgentEvent,
+  ApprovalRequestEvent,
   ByokProviderId,
   CheckpointRecord,
   PermissionMode,
@@ -34,7 +35,7 @@ export class OpenmiAgentEngine {
   private readonly sessionMessages = new Map<string, LlmMessage[]>();
   private readonly pendingApprovals = new Map<
     string,
-    { resolve: (decision: 'approve' | 'reject') => void }
+    { request: ApprovalRequestEvent; resolve: (decision: 'approve' | 'reject') => void }
   >();
 
   constructor(
@@ -174,6 +175,19 @@ export class OpenmiAgentEngine {
     this.pendingApprovals.delete(requestId);
     pending.resolve(decision);
     return true;
+  }
+
+  getActiveTurn(): { sessionId: string; turnId: string; paused: boolean } | null {
+    if (!this.activeTurn) return null;
+    return {
+      sessionId: this.activeTurn.sessionId,
+      turnId: this.activeTurn.turnId,
+      paused: this.activeTurn.paused,
+    };
+  }
+
+  getPendingApprovals(): ApprovalRequestEvent[] {
+    return Array.from(this.pendingApprovals.values()).map((entry) => entry.request);
   }
 
   listCheckpoints(sessionId: string): CheckpointRecord[] {
@@ -404,7 +418,7 @@ export class OpenmiAgentEngine {
             diff?: string;
           }) => {
             const requestId = `apr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-            this.emit({
+            const approvalEvent: ApprovalRequestEvent = {
               type: 'approval/request',
               sessionId: turn.sessionId,
               requestId,
@@ -412,9 +426,10 @@ export class OpenmiAgentEngine {
               target: req.target,
               reason: req.reason,
               diff: req.diff,
-            });
+            };
+            this.emit(approvalEvent);
             return new Promise<'approve' | 'reject'>((resolve) => {
-              this.pendingApprovals.set(requestId, { resolve });
+              this.pendingApprovals.set(requestId, { request: approvalEvent, resolve });
             });
           };
 

@@ -12,7 +12,9 @@ import type {
   FeedTurn,
   OpenmiConfig,
   PermissionMode,
+  RemoteStatus,
   SessionSummary,
+  UpdaterState,
   VersionGateResult,
   WorkspaceInfo,
 } from '../types/openmi';
@@ -185,7 +187,9 @@ export function useOpenmi() {
   const [freePoolPct, setFreePoolPct] = useState<number | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
   const [versionGate, setVersionGate] = useState<VersionGateResult | null>(null);
-  const [appVersion, setAppVersion] = useState('1.5.0');
+  const [appVersion, setAppVersion] = useState('1.6.0');
+  const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
+  const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null);
 
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
@@ -243,17 +247,21 @@ export function useOpenmi() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [cfg, ws, sessList, ver] = await Promise.all([
+      const [cfg, ws, sessList, ver, remStatus, updState] = await Promise.all([
         window.openmi.getConfig(),
         window.openmi.getWorkspace(),
         window.openmi.listSessions(),
         window.openmi.getAppVersion(),
+        window.openmi.remoteGetStatus().catch(() => null),
+        window.openmi.updaterGetState().catch(() => null),
       ]);
       if (!mounted) return;
       setConfig(cfg);
       setWorkspace(ws);
       setSessions(sessList);
       setAppVersion(ver);
+      if (remStatus) setRemoteStatus(remStatus);
+      if (updState) setUpdaterState(updState);
 
       window.openmi
         .cloudCheckVersion()
@@ -302,10 +310,33 @@ export function useOpenmi() {
       }
     });
 
+    const unsubscribeRemoteStatus = window.openmi.onRemoteStatusChanged((nextStatus) => {
+      setRemoteStatus(nextStatus);
+    });
+
+    const unsubscribeRemoteState = window.openmi.onRemoteStateChanged(() => {
+      void Promise.all([
+        window.openmi.getConfig(),
+        window.openmi.getWorkspace(),
+        window.openmi.listSessions(),
+      ]).then(([cfg, ws, sessList]) => {
+        setConfig(cfg);
+        setWorkspace(ws);
+        setSessions(sessList);
+      });
+    });
+
+    const unsubscribeUpdater = window.openmi.onUpdaterStateChanged((nextUpdater) => {
+      setUpdaterState(nextUpdater);
+    });
+
     return () => {
       mounted = false;
       unsubscribe();
       unsubscribeCloud();
+      unsubscribeRemoteStatus();
+      unsubscribeRemoteState();
+      unsubscribeUpdater();
     };
   }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
 
@@ -533,6 +564,31 @@ export function useOpenmi() {
     [activeSessionId, refreshCheckpoints, showToast]
   );
 
+  const checkForUpdates = useCallback(async () => {
+    try {
+      const next = await window.openmi.updaterCheck();
+      setUpdaterState(next);
+      if (next.status === 'up-to-date') {
+        showToast(`Openmi Desktop v${next.currentVersion} is up to date`);
+      } else if (next.status === 'available' && next.release) {
+        showToast(`Update v${next.release.version} is available`);
+      } else if (next.status === 'error' && next.error) {
+        showToast(next.error);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update check failed');
+    }
+  }, [showToast]);
+
+  const installUpdate = useCallback(async () => {
+    try {
+      const next = await window.openmi.updaterInstall();
+      setUpdaterState(next);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to install update');
+    }
+  }, [showToast]);
+
   return {
     workspace,
     config,
@@ -551,6 +607,9 @@ export function useOpenmi() {
     cloudProviders,
     versionGate,
     appVersion,
+    remoteStatus,
+    setRemoteStatus,
+    updaterState,
     pickWorkspace,
     openWorkspace,
     changePermissionMode,
@@ -565,6 +624,8 @@ export function useOpenmi() {
     respondApproval,
     undoCheckpoint,
     refreshCloudData,
+    checkForUpdates,
+    installUpdate,
     showToast,
   };
 }

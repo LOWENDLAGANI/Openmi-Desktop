@@ -1,16 +1,26 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ExternalLink, X } from 'lucide-react';
+import { ExternalLink, RefreshCw, X } from 'lucide-react';
+import type { UpdaterState } from '../types/openmi';
 import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 import { OpenmiLogo } from './OpenmiLogo';
 
 interface AboutModalProps {
   open: boolean;
   version: string;
+  updaterState: UpdaterState | null;
+  onCheckUpdates: () => void;
   onClose: () => void;
 }
 
-export const AboutModal: React.FC<AboutModalProps> = ({ open, version, onClose }) => {
+export const AboutModal: React.FC<AboutModalProps> = ({
+  open,
+  version,
+  updaterState,
+  onCheckUpdates,
+  onClose,
+}) => {
+  const checking = updaterState?.status === 'checking';
   return (
     <AnimatePresence>
       {open && (
@@ -56,11 +66,31 @@ export const AboutModal: React.FC<AboutModalProps> = ({ open, version, onClose }
               <span className="text-xs font-mono-code text-zinc-500 mt-0.5">v{version}</span>
               <p className="mt-3 text-xs text-zinc-400 leading-relaxed">
                 Local-first Windows desktop AI coding agent with PathGuard sandboxing, live reviewable
-                diffs, exact-byte <span className="font-mono-code text-pink-300">/undo</span>, and
-                Openmi Cloud or local BYOK support.
+                diffs, exact-byte <span className="font-mono-code text-pink-300">/undo</span>, Android
+                Remote Control, and Openmi Cloud or local BYOK support.
               </p>
 
               <div className="mt-5 w-full space-y-2">
+                <motion.button
+                  type="button"
+                  disabled={checking}
+                  whileHover={{ scale: 1.015 }}
+                  whileTap={{ scale: 0.985 }}
+                  transition={SPRING_SNAPPY}
+                  onClick={onCheckUpdates}
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/35 text-xs text-pink-200 font-medium transition-colors"
+                >
+                  <span>
+                    {checking
+                      ? 'Checking GitHub Releases…'
+                      : updaterState?.status === 'up-to-date'
+                        ? 'Up to date — Check again'
+                        : updaterState?.release
+                          ? `Update v${updaterState.release.version} available`
+                          : 'Check for Updates'}
+                  </span>
+                  <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+                </motion.button>
                 <motion.button
                   type="button"
                   whileHover={{ scale: 1.015 }}

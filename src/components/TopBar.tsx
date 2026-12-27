@@ -10,6 +10,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Square,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import type {
   CloudModel,
   OpenmiConfig,
   PermissionMode,
+  RemoteStatus,
   WorkspaceInfo,
 } from '../types/openmi';
 import { SPRING_SNAPPY } from '../lib/motion';
@@ -27,6 +29,7 @@ interface TopBarProps {
   workspace: WorkspaceInfo | null;
   config: OpenmiConfig | null;
   cloudModels: CloudModel[];
+  remoteStatus: RemoteStatus | null;
   isRunning: boolean;
   isPaused: boolean;
   sidebarOpen: boolean;
@@ -36,6 +39,7 @@ interface TopBarProps {
   onSelectModel: (source: 'cloud' | 'byok', model: string, providerId?: ByokProviderId) => void;
   onTogglePause: () => void;
   onCancelRun: () => void;
+  onOpenRemote: () => void;
   onOpenSettings: () => void;
 }
 
@@ -49,6 +53,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   workspace,
   config,
   cloudModels,
+  remoteStatus,
   isRunning,
   isPaused,
   sidebarOpen,
@@ -58,6 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectModel,
   onTogglePause,
   onCancelRun,
+  onOpenRemote,
   onOpenSettings,
 }) => {
   const activeMode: PermissionMode =
@@ -230,6 +236,39 @@ export const TopBar: React.FC<TopBarProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Remote Control for Openmi Android */}
+        <motion.button
+          type="button"
+          whileHover={{ scale: 1.04 }}
+          whileTap={{ scale: 0.95 }}
+          transition={SPRING_SNAPPY}
+          onClick={onOpenRemote}
+          title={
+            remoteStatus?.running
+              ? `Remote Control active on port ${remoteStatus.port} (${remoteStatus.connectedClients} connected)`
+              : 'Remote Control for Openmi Android'
+          }
+          className={`flex items-center gap-1.5 h-7 px-2 rounded-lg border text-xs font-medium transition-colors ${
+            remoteStatus?.running
+              ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/20'
+              : 'bg-transparent border-transparent text-zinc-400 hover:text-pink-300 hover:bg-white/[0.06]'
+          }`}
+        >
+          <span className="relative flex items-center justify-center">
+            <Smartphone className="w-3.5 h-3.5" />
+            {remoteStatus?.running && (
+              <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+            )}
+          </span>
+          <span className="hidden xl:inline text-[11px]">
+            {remoteStatus?.running
+              ? remoteStatus.connectedClients > 0
+                ? `Remote · ${remoteStatus.connectedClients}`
+                : 'Remote'
+              : 'Remote'}
+          </span>
+        </motion.button>
 
         <motion.button
           type="button"

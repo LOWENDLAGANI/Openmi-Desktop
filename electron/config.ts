@@ -103,12 +103,14 @@ export class ConfigStore {
   public readonly configDir: string;
   public readonly configPath: string;
   private readonly cloudSessionPath: string;
+  private readonly remoteSecretPath: string;
   private readonly fallbackKeyPath: string;
 
   constructor(userDataDir: string) {
     this.configDir = path.join(os.homedir(), '.openmi');
     this.configPath = path.join(this.configDir, 'config.toml');
     this.cloudSessionPath = path.join(userDataDir, 'cloud-session.enc');
+    this.remoteSecretPath = path.join(userDataDir, 'remote-secret.enc');
     this.fallbackKeyPath = path.join(userDataDir, '.session-key');
     fs.mkdirSync(this.configDir, { recursive: true });
     fs.mkdirSync(userDataDir, { recursive: true });
@@ -186,6 +188,26 @@ export class ConfigStore {
       }
       base.mcpServers = loadedMcp;
 
+      const remoteSection = (parsed.remote ?? {}) as Record<string, unknown>;
+      if (typeof remoteSection.enabled === 'boolean') {
+        base.remote.enabled = remoteSection.enabled;
+      }
+      if (typeof remoteSection.port === 'number' && Number.isInteger(remoteSection.port) && remoteSection.port >= 1024 && remoteSection.port <= 65535) {
+        base.remote.port = remoteSection.port;
+      }
+      if (typeof remoteSection.bind_host === 'string' && remoteSection.bind_host.trim()) {
+        base.remote.bindHost = remoteSection.bind_host.trim();
+      }
+      if (typeof remoteSection.device_name === 'string' && remoteSection.device_name.trim()) {
+        base.remote.deviceName = remoteSection.device_name.trim().slice(0, 80);
+      }
+      if (typeof remoteSection.custom_url === 'string') {
+        base.remote.customUrl = remoteSection.custom_url.trim();
+      }
+      if (typeof remoteSection.tunnel_enabled === 'boolean') {
+        base.remote.tunnelEnabled = remoteSection.tunnel_enabled;
+      }
+
       return base;
     } catch {
       return base;
@@ -219,6 +241,7 @@ export class ConfigStore {
       };
     }
 
+    const remoteCfg = config.remote ?? this.createDefaultConfig().remote;
     const doc: Record<string, unknown> = {
       app: {
         setup_completed: Boolean(config.setupCompleted),
@@ -231,6 +254,14 @@ export class ConfigStore {
       providers: providersDoc,
       mcp: {
         servers: mcpServersDoc,
+      },
+      remote: {
+        enabled: Boolean(remoteCfg.enabled),
+        port: Number.isInteger(remoteCfg.port) ? remoteCfg.port : 4097,
+        bind_host: remoteCfg.bindHost || '0.0.0.0',
+        device_name: (remoteCfg.deviceName || os.hostname() || 'Openmi Desktop').slice(0, 80),
+        custom_url: remoteCfg.customUrl ?? '',
+        tunnel_enabled: Boolean(remoteCfg.tunnelEnabled),
       },
     };
 
@@ -265,6 +296,14 @@ export class ConfigStore {
       recentWorkspaces: [],
       providers,
       mcpServers: [],
+      remote: {
+        enabled: false,
+        port: 4097,
+        bindHost: '0.0.0.0',
+        deviceName: os.hostname() || 'Openmi Desktop',
+        customUrl: '',
+        tunnelEnabled: false,
+      },
       configPath: this.configPath,
     };
   }
@@ -295,6 +334,30 @@ export class ConfigStore {
     }
     const encrypted = this.encryptSecret(JSON.stringify(session));
     fs.writeFileSync(this.cloudSessionPath, encrypted, { encoding: 'utf8', mode: 0o600 });
+  }
+
+  // --- Encrypted Remote Control Server Password ---
+
+  getOrCreateRemotePassword(): string {
+    if (fs.existsSync(this.remoteSecretPath)) {
+      try {
+        const raw = fs.readFileSync(this.remoteSecretPath, 'utf8').trim();
+        if (raw) {
+          const decrypted = this.decryptSecret(raw);
+          if (decrypted && decrypted.length >= 16) return decrypted;
+        }
+      } catch {
+        // Fall through to generate a fresh password
+      }
+    }
+    return this.rotateRemotePassword();
+  }
+
+  rotateRemotePassword(): string {
+    const password = crypto.randomBytes(24).toString('base64url');
+    const encrypted = this.encryptSecret(password);
+    fs.writeFileSync(this.remoteSecretPath, encrypted, { encoding: 'utf8', mode: 0o600 });
+    return password;
   }
 
   private encryptSecret(plain: string): string {

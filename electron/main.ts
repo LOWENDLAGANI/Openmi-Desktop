@@ -4,10 +4,18 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { CheckpointManager } from './agent/checkpoints';
 import { OpenmiAgentEngine } from './agent/engine';
 import { McpManager } from './agent/mcp';
-import type { AgentEvent, ByokProviderId, OpenmiConfig, PermissionMode } from './agent/types';
+import type {
+  AgentEvent,
+  ByokProviderId,
+  OpenmiConfig,
+  PermissionMode,
+  RemoteControlConfig,
+} from './agent/types';
 import { OPENMI_APP_VERSION, OpenmiCloudClient } from './cloud';
 import { ConfigStore } from './config';
+import { RemoteControlServer } from './remote/server';
 import { SessionStore } from './sessions';
+import { OpenmiDesktopUpdater } from './updater';
 
 let mainWindow: BrowserWindow | null = null;
 let configStore: ConfigStore;
@@ -16,6 +24,8 @@ let sessionStore: SessionStore;
 let checkpoints: CheckpointManager;
 let mcpManager: McpManager;
 let agentEngine: OpenmiAgentEngine;
+let remoteServer: RemoteControlServer;
+let desktopUpdater: OpenmiDesktopUpdater;
 
 // Register openmi:// custom URL protocol for Google & GitHub OAuth PKCE callbacks
 if (process.defaultApp && process.argv.length >= 2) {
@@ -290,6 +300,46 @@ function registerIpcHandlers(): void {
     cloudClient.deleteCloudProvider(providerId)
   );
   ipcMain.handle('cloud/checkVersion', () => cloudClient.checkClientVersion());
+
+  // --- Remote Control (Openmi Android Companion) ---
+  ipcMain.handle('remote/getStatus', () => remoteServer.getStatus());
+  ipcMain.handle('remote/start', async () => {
+    const cfg = configStore.load();
+    cfg.remote.enabled = true;
+    configStore.save(cfg);
+    return remoteServer.start();
+  });
+  ipcMain.handle('remote/stop', async () => {
+    const cfg = configStore.load();
+    cfg.remote.enabled = false;
+    configStore.save(cfg);
+    return remoteServer.stop();
+  });
+  ipcMain.handle('remote/pair', () => remoteServer.createPairing());
+  ipcMain.handle('remote/rotateSecret', () => remoteServer.rotateSecret());
+  ipcMain.handle('remote/updateConfig', async (_e, patch: Partial<RemoteControlConfig>) => {
+    const cfg = configStore.load();
+    cfg.remote = {
+      ...cfg.remote,
+      ...patch,
+      port:
+        typeof patch.port === 'number' && Number.isInteger(patch.port) && patch.port >= 1024 && patch.port <= 65535
+          ? patch.port
+          : cfg.remote.port,
+    };
+    configStore.save(cfg);
+    if (cfg.remote.enabled) {
+      return remoteServer.start();
+    }
+    return remoteServer.stop();
+  });
+
+  // --- In-App GitHub Release Updater ---
+  ipcMain.handle('updater/getState', () => desktopUpdater.getState());
+  ipcMain.handle('updater/check', () =>
+    desktopUpdater.checkForUpdates({ silent: false, allowAutoForceInstall: true })
+  );
+  ipcMain.handle('updater/install', () => desktopUpdater.downloadAndInstall());
 }
 
 // Handle Windows/Linux deep-link callbacks & "Open with Openmi" launches when app is already open
@@ -335,10 +385,39 @@ app.whenReady().then(() => {
     broadcastAgentEvent
   );
 
+  remoteServer = new RemoteControlServer({
+    configStore,
+    cloudClient,
+    sessionStore,
+    mcpManager,
+    agentEngine,
+    onStatusChanged: (status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('openmi:remote-status', status);
+      }
+    },
+    onDesktopStateChanged: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('openmi:remote-state-changed');
+      }
+    },
+  });
+
+  desktopUpdater = new OpenmiDesktopUpdater(cloudClient, (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('openmi:updater-state', state);
+    }
+  });
+
   // Sync configured MCP stdio servers in the background
   const initialCfg = configStore.load();
   if (initialCfg.mcpServers.length > 0) {
     void mcpManager.syncServers(initialCfg.mcpServers);
+  }
+
+  // Auto-start Remote Control server if enabled in ~/.openmi/config.toml
+  if (initialCfg.remote.enabled) {
+    void remoteServer.start().catch(() => undefined);
   }
 
   // Auto-open workspace if launched via "Open with Openmi" context menu
@@ -354,6 +433,12 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
 
+  // Check Admin Panel version policy & GitHub Releases on launch.
+  // If Admin Panel enforces a minimum version above this build, updater auto-installs silently without approval.
+  setTimeout(() => {
+    void desktopUpdater.checkOnLaunch();
+  }, 600);
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
@@ -362,6 +447,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  remoteServer?.shutdown();
   mcpManager?.shutdown();
 });
 

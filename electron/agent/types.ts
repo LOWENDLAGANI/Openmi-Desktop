@@ -155,6 +155,15 @@ export interface McpServerConfig {
   enabled: boolean;
 }
 
+export interface RemoteControlConfig {
+  enabled: boolean;
+  port: number;
+  bindHost: string;
+  deviceName: string;
+  customUrl: string;
+  tunnelEnabled: boolean;
+}
+
 export interface OpenmiConfig {
   setupCompleted: boolean;
   activeSource: 'cloud' | 'byok';
@@ -164,6 +173,7 @@ export interface OpenmiConfig {
   recentWorkspaces: string[];
   providers: Record<ByokProviderId, ByokProviderConfig>;
   mcpServers: McpServerConfig[];
+  remote: RemoteControlConfig;
   configPath: string;
 }
 

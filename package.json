@@ -1,7 +1,7 @@
 {
   "name": "openmi-desktop",
   "productName": "Openmi",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Local-first Windows desktop AI coding agent by Minetallest",
   "author": "Minetallest",
   "license": "MIT",
@@ -22,15 +22,19 @@
     "framer-motion": "^15.0.3",
     "highlight.js": "^11.13.0",
     "lucide-react": "^0.511.0",
+    "qrcode": "^1.5.4",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "smol-toml": "^1.3.3"
+    "smol-toml": "^1.3.3",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
     "@types/node": "^22.15.29",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^4.5.2",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",

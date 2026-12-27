@@ -14,11 +14,14 @@ import type {
   McpServerConfig,
   OpenmiConfig,
   PermissionMode,
+  RemoteControlConfig,
   SessionRecord,
   SessionSummary,
   WorkspaceInfo,
 } from '../../electron/agent/types';
 import type { VersionGateResult } from '../../electron/cloud';
+import type { RemotePairingPayload, RemoteStatus } from '../../electron/remote/types';
+import type { GitHubReleaseInfo, UpdaterState, UpdaterStatus } from '../../electron/updater';
 
 export type {
   ActionItemType,
@@ -33,13 +36,19 @@ export type {
   CloudModel,
   CloudModelsResponse,
   CloudProviderInfo,
+  GitHubReleaseInfo,
   McpServerConfig,
   McpServerStatus,
   OpenmiBridge,
   OpenmiConfig,
   PermissionMode,
+  RemoteControlConfig,
+  RemotePairingPayload,
+  RemoteStatus,
   SessionRecord,
   SessionSummary,
+  UpdaterState,
+  UpdaterStatus,
   VersionGateResult,
   WorkspaceInfo,
 };

@@ -9,11 +9,14 @@ import type {
   CloudProviderInfo,
   OpenmiConfig,
   PermissionMode,
+  RemoteControlConfig,
   SessionRecord,
   SessionSummary,
   WorkspaceInfo,
 } from './agent/types';
 import type { VersionGateResult } from './cloud';
+import type { RemotePairingPayload, RemoteStatus } from './remote/types';
+import type { UpdaterState } from './updater';
 
 export interface CloudAuthState {
   signedIn: boolean;
@@ -95,9 +98,25 @@ export interface OpenmiBridge {
   cloudDeleteProvider: (providerId: string) => Promise<void>;
   cloudCheckVersion: () => Promise<VersionGateResult>;
 
+  // Remote Control (Openmi Android Companion)
+  remoteGetStatus: () => Promise<RemoteStatus>;
+  remoteStart: () => Promise<RemoteStatus>;
+  remoteStop: () => Promise<RemoteStatus>;
+  remoteCreatePairing: () => Promise<RemotePairingPayload>;
+  remoteRotateSecret: () => Promise<RemoteStatus>;
+  remoteUpdateConfig: (patch: Partial<RemoteControlConfig>) => Promise<RemoteStatus>;
+
+  // In-App GitHub Release Updater
+  updaterGetState: () => Promise<UpdaterState>;
+  updaterCheck: () => Promise<UpdaterState>;
+  updaterInstall: () => Promise<UpdaterState>;
+
   // Streaming Events
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void;
   onCloudAuthUpdated: (listener: (event: CloudAuthUpdateEvent) => void) => () => void;
+  onRemoteStatusChanged: (listener: (status: RemoteStatus) => void) => () => void;
+  onRemoteStateChanged: (listener: () => void) => () => void;
+  onUpdaterStateChanged: (listener: (state: UpdaterState) => void) => () => void;
 }
 
 const api: OpenmiBridge = {
@@ -151,6 +170,17 @@ const api: OpenmiBridge = {
   cloudDeleteProvider: (providerId) => ipcRenderer.invoke('cloud/providers/delete', providerId),
   cloudCheckVersion: () => ipcRenderer.invoke('cloud/checkVersion'),
 
+  remoteGetStatus: () => ipcRenderer.invoke('remote/getStatus'),
+  remoteStart: () => ipcRenderer.invoke('remote/start'),
+  remoteStop: () => ipcRenderer.invoke('remote/stop'),
+  remoteCreatePairing: () => ipcRenderer.invoke('remote/pair'),
+  remoteRotateSecret: () => ipcRenderer.invoke('remote/rotateSecret'),
+  remoteUpdateConfig: (patch) => ipcRenderer.invoke('remote/updateConfig', patch),
+
+  updaterGetState: () => ipcRenderer.invoke('updater/getState'),
+  updaterCheck: () => ipcRenderer.invoke('updater/check'),
+  updaterInstall: () => ipcRenderer.invoke('updater/install'),
+
   onAgentEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: AgentEvent) => listener(payload);
     ipcRenderer.on('openmi:event', wrapped);
@@ -165,6 +195,30 @@ const api: OpenmiBridge = {
     ipcRenderer.on('openmi:cloud-auth-updated', wrapped);
     return () => {
       ipcRenderer.removeListener('openmi:cloud-auth-updated', wrapped);
+    };
+  },
+
+  onRemoteStatusChanged: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: RemoteStatus) => listener(payload);
+    ipcRenderer.on('openmi:remote-status', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:remote-status', wrapped);
+    };
+  },
+
+  onRemoteStateChanged: (listener) => {
+    const wrapped = () => listener();
+    ipcRenderer.on('openmi:remote-state-changed', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:remote-state-changed', wrapped);
+    };
+  },
+
+  onUpdaterStateChanged: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: UpdaterState) => listener(payload);
+    ipcRenderer.on('openmi:updater-state', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:updater-state', wrapped);
     };
   },
 };

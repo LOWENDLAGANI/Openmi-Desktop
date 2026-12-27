@@ -5,10 +5,12 @@ import { ActionFeed } from './components/ActionFeed';
 import { ApprovalBar } from './components/ApprovalBar';
 import { OpenmiLogo } from './components/OpenmiLogo';
 import { PromptBar } from './components/PromptBar';
+import { RemoteControlModal } from './components/RemoteControlModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { SetupScreen } from './components/SetupScreen';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { MandatoryUpdateOverlay, UpdateBanner } from './components/UpdateBanner';
 import { useOpenmi } from './hooks/useOpenmi';
 import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from './lib/motion';
 
@@ -16,8 +18,10 @@ export default function App() {
   const openmi = useOpenmi();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [manualSetupOpen, setManualSetupOpen] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const showSetup =
     openmi.config !== null && (!openmi.config.setupCompleted || manualSetupOpen);
@@ -36,6 +40,11 @@ export default function App() {
   const handleRerunSetup = () => {
     setSettingsOpen(false);
     setManualSetupOpen(true);
+  };
+
+  const handleCheckUpdates = () => {
+    setUpdateBannerDismissed(false);
+    void openmi.checkForUpdates();
   };
 
   return (
@@ -88,6 +97,7 @@ export default function App() {
                 workspace={openmi.workspace}
                 config={openmi.config}
                 cloudModels={openmi.cloudModels}
+                remoteStatus={openmi.remoteStatus}
                 isRunning={openmi.isRunning}
                 isPaused={openmi.isPaused}
                 sidebarOpen={sidebarOpen}
@@ -97,37 +107,18 @@ export default function App() {
                 onSelectModel={(src, model, prov) => void openmi.selectModel(src, model, prov)}
                 onTogglePause={() => void openmi.togglePause()}
                 onCancelRun={() => void openmi.cancelRun()}
+                onOpenRemote={() => setRemoteOpen(true)}
                 onOpenSettings={() => setSettingsOpen(true)}
               />
 
-              {/* Optional Version Gate Banner */}
-              <AnimatePresence>
-                {openmi.versionGate && !openmi.versionGate.allowed && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={SPRING_SMOOTH}
-                    className="overflow-hidden shrink-0"
-                  >
-                    <div className="px-4 py-2 bg-pink-500/15 border-b border-pink-500/35 flex items-center justify-between text-xs text-pink-100">
-                      <span>
-                        {openmi.versionGate.message ||
-                          `A newer Openmi Desktop version (v${openmi.versionGate.minVersion}) is available.`}
-                      </span>
-                      <motion.button
-                        type="button"
-                        whileHover={{ scale: 1.03 }}
-                        whileTap={{ scale: 0.97 }}
-                        onClick={() => void window.openmi.openExternal(openmi.versionGate!.downloadUrl)}
-                        className="px-2.5 py-1 rounded-md bg-pink-500 text-white font-medium"
-                      >
-                        Update
-                      </motion.button>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              {/* Medium-Sized In-App GitHub Release Update Banner */}
+              <UpdateBanner
+                updater={openmi.updaterState}
+                dismissed={updateBannerDismissed}
+                onDismiss={() => setUpdateBannerDismissed(true)}
+                onInstall={() => void openmi.installUpdate()}
+                onRetry={() => void openmi.installUpdate()}
+              />
 
               {/* Main Split Layout */}
               <div className="flex-1 flex min-h-0">
@@ -203,15 +194,33 @@ export default function App() {
                 onRerunSetup={handleRerunSetup}
               />
 
+              {/* Remote Control Modal for Openmi Android */}
+              <RemoteControlModal
+                open={remoteOpen}
+                config={openmi.config}
+                status={openmi.remoteStatus}
+                onClose={() => setRemoteOpen(false)}
+                onToast={openmi.showToast}
+                onStatusUpdated={openmi.setRemoteStatus}
+              />
+
               {/* About Modal */}
               <AboutModal
                 open={aboutOpen}
                 version={openmi.appVersion}
+                updaterState={openmi.updaterState}
+                onCheckUpdates={handleCheckUpdates}
                 onClose={() => setAboutOpen(false)}
               />
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Full-Screen Mandatory Auto-Update Overlay (Admin Panel Force Update on Launch) */}
+        <MandatoryUpdateOverlay
+          updater={openmi.updaterState}
+          onRetry={handleCheckUpdates}
+        />
 
         {/* Animated Toast Notification (visible in both Setup and Workspace) */}
         <AnimatePresence>
