@@ -28,7 +28,7 @@ import { McpManager } from './mcp';
 import { PathGuard } from './pathGuard';
 import { capOutput, executeTool, mapToolToActionType } from './tools';
 
-const MAX_CONTINUATIONS = 3;
+const MAX_CONTINUATIONS = 5;
 const MAX_EMPTY_RETRIES = 2;
 const LOOP_DETECTION_THRESHOLD = 3;
 
@@ -546,11 +546,17 @@ export class OpenmiAgentEngine {
         // No tool calls -> check auto-continuation / empty-response retry before completing
         if (stepResult.toolCalls.length === 0) {
           const reason = stepResult.finishReason.toLowerCase();
-          if ((reason === 'length' || reason === 'interrupted') && continuations < MAX_CONTINUATIONS) {
+          const isLengthCutoff = reason === 'length' || reason === 'max_tokens';
+          const isInterrupted = reason === 'interrupted';
+          const isIncompleteToolCall =
+            reason === 'tool_calls' || reason === 'tool_use' || reason === 'function_call';
+
+          if ((isLengthCutoff || isInterrupted || isIncompleteToolCall) && continuations < MAX_CONTINUATIONS) {
             continuations++;
-            const continuePrompt =
-              reason === 'length'
-                ? 'Your previous response or tool call was cut off because it reached the output token limit. Continue right where you left off (split large files into smaller edits if needed) and complete the remaining steps.'
+            const continuePrompt = isLengthCutoff
+              ? 'Your previous response or tool call was cut off because it reached the output token limit. Continue right where you left off (split large files into smaller edits if needed) and complete the remaining steps.'
+              : isIncompleteToolCall
+                ? 'Your previous tool call was incomplete or cut off before its arguments finished streaming. Retry the tool call (split large writes into smaller edits if needed) and continue.'
                 : 'Your previous response was interrupted mid-stream by a slow provider timeout. Continue right where you left off and complete the remaining steps.';
             history.push({ role: 'user', content: continuePrompt });
             continue;

@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { CheckpointManager } from '../electron/agent/checkpoints';
 import { reconstructMessagesFromSession } from '../electron/agent/engine';
+import { buildAnthropicMessages, streamLlmStep } from '../electron/agent/llm';
 import { PathGuard } from '../electron/agent/pathGuard';
 import { assertSafeWebFetchUrl, executeTool, isPrivateOrLocalIp } from '../electron/agent/tools';
 import type { AgentEvent, SessionRecord } from '../electron/agent/types';
@@ -799,3 +800,246 @@ test('RemoteControlServer: blocks symlink escapes on read/write and blocks works
     fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('LLM Streaming (Openmi Cloud): detects premature stream close as interrupted and retries transient errors + queue handoffs', async () => {
+  let attempt = 0;
+  let lastQueueTicketHeader: string | undefined;
+
+  const mockServer = http.createServer((req, res) => {
+    attempt++;
+    lastQueueTicketHeader = req.headers['x-openmi-queue-ticket'] as string | undefined;
+
+    if (attempt === 1) {
+      // Transient 429 burst -> should retry
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '1' });
+      res.end(JSON.stringify({ error: { code: 'rate_limited_burst', message: 'Slow down' } }));
+      return;
+    }
+
+    if (attempt === 2) {
+      // Transient 503 -> should retry
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'upstream_error', message: 'Bad gateway' } }));
+      return;
+    }
+
+    if (attempt === 3) {
+      // Queue handoff -> should wait and send X-Openmi-Queue-Ticket on next request
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ type: 'queue', ticket_id: 'ticket_abc' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'queue_handoff', ticket_id: 'ticket_abc', retry_after: 1 })}\n\n`);
+      res.end();
+      return;
+    }
+
+    if (attempt === 4) {
+      // Transient SSE error before any output -> should retry
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ type: 'error', code: 'upstream_timeout', message: 'Upstream timed out' })}\n\n`);
+      res.end();
+      return;
+    }
+
+    if (attempt === 5) {
+      // Stream emits partial text then closes WITHOUT a done event -> must report interrupted
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ type: 'text_delta', text: 'Halfway through writing ' })}\n\n`);
+      res.end();
+      return;
+    }
+
+    // Attempt 6: normal completion with done event
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ type: 'text_delta', text: 'Completed!' })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'done', finish_reason: 'stop', prompt_tokens: 42 })}\n\n`);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const addr = mockServer.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const fakeCloudClient = {
+    ensureValidSession: async () => ({
+      accessToken: 'test-token',
+      refreshToken: 'test-refresh',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    }),
+  } as unknown as OpenmiCloudClient;
+
+  try {
+    const controller = new AbortController();
+    const res1 = await streamLlmStep({
+      source: 'cloud',
+      model: 'openmi-default',
+      cloudClient: fakeCloudClient,
+      messages: [{ role: 'user', content: 'Build app' }],
+      includeTools: false,
+      cloudBaseUrl: baseUrl,
+      retryDelayUnitMs: 5,
+      callbacks: {
+        signal: controller.signal,
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+      },
+    });
+
+    assert.equal(attempt, 5);
+    assert.equal(lastQueueTicketHeader, 'ticket_abc');
+    assert.equal(res1.text, 'Halfway through writing ');
+    assert.equal(res1.finishReason, 'interrupted');
+
+    const res2 = await streamLlmStep({
+      source: 'cloud',
+      model: 'openmi-default',
+      cloudClient: fakeCloudClient,
+      messages: [{ role: 'user', content: 'Continue' }],
+      includeTools: false,
+      cloudBaseUrl: baseUrl,
+      retryDelayUnitMs: 5,
+      callbacks: {
+        signal: controller.signal,
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+      },
+    });
+    assert.equal(res2.text, 'Completed!');
+    assert.equal(res2.finishReason, 'stop');
+    assert.equal(res2.promptTokens, 42);
+  } finally {
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  }
+});
+
+test('LLM Streaming (BYOK): drops truncated tool call JSON on premature close and marks interrupted', async () => {
+  const mockServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    // Stream a partial tool call whose JSON arguments get cut off mid-stream without [DONE]
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_cut',
+                  function: { name: 'write_file', arguments: '{"path":"src/app.ts","content":"unterminated' },
+                },
+              ],
+            },
+          },
+        ],
+      })}\n\n`
+    );
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const addr = mockServer.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const controller = new AbortController();
+    const result = await streamLlmStep({
+      source: 'byok',
+      model: 'gpt-4.1',
+      provider: {
+        id: 'openai',
+        name: 'OpenAI',
+        baseUrl,
+        apiKey: 'sk-test',
+        defaultModel: 'gpt-4.1',
+        enabled: true,
+      },
+      cloudClient: {} as OpenmiCloudClient,
+      messages: [{ role: 'user', content: 'Write file' }],
+      includeTools: false,
+      retryDelayUnitMs: 5,
+      callbacks: {
+        signal: controller.signal,
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+      },
+    });
+
+    assert.equal(result.toolCalls.length, 0);
+    assert.equal(result.finishReason, 'interrupted');
+  } finally {
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  }
+});
+
+test('LLM Streaming (Openmi Cloud): idle timeout after partial text recovers as interrupted instead of hanging', async () => {
+  const mockServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ type: 'text_delta', text: 'Partial before stall' })}\n\n`);
+    // Intentionally keep socket open without sending anything else
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const addr = mockServer.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const fakeCloudClient = {
+    ensureValidSession: async () => ({
+      accessToken: 'test-token',
+      refreshToken: 'test-refresh',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    }),
+  } as unknown as OpenmiCloudClient;
+
+  try {
+    const controller = new AbortController();
+    const result = await streamLlmStep({
+      source: 'cloud',
+      model: 'openmi-default',
+      cloudClient: fakeCloudClient,
+      messages: [{ role: 'user', content: 'Hello' }],
+      includeTools: false,
+      cloudBaseUrl: baseUrl,
+      streamIdleTimeoutMs: 60,
+      retryDelayUnitMs: 5,
+      callbacks: {
+        signal: controller.signal,
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+      },
+    });
+
+    assert.equal(result.text, 'Partial before stall');
+    assert.equal(result.finishReason, 'interrupted');
+  } finally {
+    mockServer.closeAllConnections();
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  }
+});
+
+test('Anthropic messages: merges consecutive tool results and user prompts into alternating user turns', () => {
+  const built = buildAnthropicMessages([
+    { role: 'system', content: 'System' },
+    { role: 'user', content: 'Inspect files' },
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+        { id: 'c2', type: 'function', function: { name: 'read_file', arguments: '{"path":"b.ts"}' } },
+      ],
+    },
+    { role: 'tool', tool_call_id: 'c1', name: 'read_file', content: 'A' },
+    { role: 'tool', tool_call_id: 'c2', name: 'read_file', content: 'B' },
+    { role: 'user', content: 'Continue' },
+  ]);
+
+  assert.equal(built.length, 3);
+  assert.equal(built[0].role, 'user');
+  assert.equal(built[1].role, 'assistant');
+  assert.equal(built[2].role, 'user');
+  const blocks = built[2].content as Array<Record<string, unknown>>;
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].type, 'tool_result');
+  assert.equal(blocks[1].type, 'tool_result');
+  assert.equal(blocks[2].type, 'text');
+});
+

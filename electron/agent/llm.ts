@@ -52,6 +52,123 @@ export interface StreamCallbacks {
   signal: AbortSignal;
 }
 
+const MAX_QUEUE_HANDOFFS = 24;
+const MAX_RATE_LIMIT_RETRIES = 4;
+const MAX_TRANSIENT_RETRIES = 3;
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+const DEFAULT_RETRY_DELAY_UNIT_MS = 1_000;
+
+const TRANSIENT_429_CODES = new Set([
+  'rate_limited_burst',
+  'rate_limited_rpm',
+  'rate_limited_tpm',
+  'concurrency_limit',
+  'rate_limited_ip',
+  'global_rate_limited',
+  'queue_full',
+]);
+
+const TRANSIENT_SSE_CODES = new Set([
+  '502',
+  '503',
+  '504',
+  'upstream_error',
+  'upstream_timeout',
+  'upstream_unreachable',
+  'stream_truncated',
+  'stream_error',
+  'overloaded',
+]);
+
+class StreamIdleTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Stream stalled with no data for ${Math.round(timeoutMs / 1000)}s.`);
+    this.name = 'StreamIdleTimeoutError';
+  }
+}
+
+export function isTransientSseError(code: string, message: string): boolean {
+  const normCode = code.trim().toLowerCase();
+  if (TRANSIENT_SSE_CODES.has(normCode)) return true;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('stalled') ||
+    lower.includes('closed the stream') ||
+    lower.includes('edge time limit') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('bad gateway') ||
+    lower.includes('retry your request')
+  );
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function parseRetryAfterSec(res: Response, bodyJson: Record<string, unknown> | null): number | null {
+  const hdr = res.headers.get('retry-after')?.trim();
+  if (hdr) {
+    const asNum = Number(hdr);
+    if (Number.isFinite(asNum) && asNum > 0) return asNum;
+  }
+  const bodyVal = bodyJson?.retry_after;
+  if (typeof bodyVal === 'number' && Number.isFinite(bodyVal) && bodyVal > 0) {
+    return bodyVal;
+  }
+  return null;
+}
+
+function parseJsonSafe(raw: string): Record<string, unknown> | null {
+  if (!raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStrictJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function deduplicateToolCallId(rawId: string, seen: Set<string>, index: number): string {
+  const base = rawId.trim() || `call_${Date.now()}_${index}`;
+  let candidate = base;
+  let suffix = 1;
+  while (seen.has(candidate)) {
+    candidate = `${base}_${suffix++}`;
+  }
+  seen.add(candidate);
+  return candidate;
+}
+
 export async function streamLlmStep(options: {
   source: 'cloud' | 'byok';
   model: string;
@@ -61,9 +178,14 @@ export async function streamLlmStep(options: {
   extraTools?: ToolDefinition[];
   includeTools?: boolean;
   callbacks: StreamCallbacks;
+  cloudBaseUrl?: string;
+  streamIdleTimeoutMs?: number;
+  retryDelayUnitMs?: number;
 }): Promise<StreamTurnResult> {
   const allTools: ToolDefinition[] =
     options.includeTools === false ? [] : [...AGENT_TOOLS, ...(options.extraTools ?? [])];
+  const idleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+  const retryDelayUnitMs = options.retryDelayUnitMs ?? DEFAULT_RETRY_DELAY_UNIT_MS;
 
   if (options.source === 'cloud') {
     return streamOpenmiCloud(
@@ -71,7 +193,12 @@ export async function streamLlmStep(options: {
       options.model,
       options.messages,
       allTools,
-      options.callbacks
+      options.callbacks,
+      {
+        baseUrl: options.cloudBaseUrl ?? OPENMI_SUPABASE_URL,
+        idleTimeoutMs,
+        retryDelayUnitMs,
+      }
     );
   }
 
@@ -87,31 +214,41 @@ export async function streamLlmStep(options: {
   }
 
   if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
-    return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks);
+    return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks, {
+      idleTimeoutMs,
+      retryDelayUnitMs,
+    });
   }
-  return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks);
+  return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks, {
+    idleTimeoutMs,
+    retryDelayUnitMs,
+  });
 }
 
 /**
  * Streams from Openmi Cloud (/functions/v1/chat) using the exact SSE event
- * protocol from Openmi-Android (thinking_delta, text_delta, tool_call, queue_handoff, done, error).
+ * protocol from Openmi-Android (thinking_delta, text_delta, tool_call, queue, queue_handoff, done, error),
+ * including transient HTTP/SSE/network retries, queue handoff backoff, and premature-close recovery.
  */
 async function streamOpenmiCloud(
   cloudClient: OpenmiCloudClient,
   model: string,
   messages: LlmMessage[],
   tools: ToolDefinition[],
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  opts: { baseUrl: string; idleTimeoutMs: number; retryDelayUnitMs: number }
 ): Promise<StreamTurnResult> {
-  const session = await cloudClient.ensureValidSession();
-  if (!session) {
-    throw new Error('Not signed in to Openmi Cloud. Sign in or switch to a Local BYOK provider in Settings.');
-  }
-
   let queueTicket: string | undefined;
-  let handoffs = 0;
+  let handoffCount = 0;
+  let rateLimitAttempt = 0;
+  let transientAttempt = 0;
 
-  while (handoffs <= 16) {
+  while (!callbacks.signal.aborted) {
+    const session = await cloudClient.ensureValidSession();
+    if (!session) {
+      throw new Error('Not signed in to Openmi Cloud. Sign in or switch to a Local BYOK provider in Settings.');
+    }
+
     const headers: Record<string, string> = {
       apikey: OPENMI_PUBLISHABLE_KEY,
       Authorization: `Bearer ${session.accessToken}`,
@@ -124,33 +261,16 @@ async function streamOpenmiCloud(
       headers['X-Openmi-Queue-Ticket'] = queueTicket;
     }
 
-    const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/chat`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        messages,
-        ...(tools.length > 0 ? { tools } : {}),
-      }),
-      signal: callbacks.signal,
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new LlmApiError(
-        `Openmi Cloud error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
-        res.status,
-        extractErrorCode(errText)
-      );
-    }
-
     let text = '';
     let thinking = '';
     let finishReason = 'stop';
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
     const toolCalls: LlmToolCall[] = [];
-    let handoffNext: string | null = null;
+    const seenCallIds = new Set<string>();
+    let sawDone = false;
+    let handoffRetrySec: number | null = null;
+    let transientSseRetry = false;
 
     const thinkParser = new ThinkTagStreamParser(
       (chunk) => {
@@ -163,60 +283,218 @@ async function streamOpenmiCloud(
       }
     );
 
-    await consumeSseLines(res, callbacks.signal, (dataLine) => {
-      if (dataLine === '[DONE]') return;
-      let ev: Record<string, unknown>;
-      try {
-        ev = JSON.parse(dataLine) as Record<string, unknown>;
-      } catch {
-        return;
-      }
+    try {
+      const res = await fetch(`${opts.baseUrl.replace(/\/+$/, '')}/functions/v1/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          messages,
+          ...(tools.length > 0 ? { tools } : {}),
+        }),
+        signal: callbacks.signal,
+      });
 
-      const type = String(ev.type ?? '');
-      if (type === 'thinking_delta' && typeof ev.text === 'string') {
-        thinking += ev.text;
-        callbacks.onThinkingDelta(ev.text);
-      } else if (type === 'text_delta' && typeof ev.text === 'string') {
-        thinkParser.push(ev.text);
-      } else if (type === 'tool_call') {
-        const id = String(ev.call_id ?? ev.id ?? `call_${Date.now()}_${toolCalls.length}`);
-        const name = String(ev.tool_name ?? ev.name ?? '');
-        const rawArgs = ev.arguments;
-        const parsedArgs =
-          typeof rawArgs === 'string'
-            ? safeJsonObject(rawArgs)
-            : rawArgs && typeof rawArgs === 'object'
-              ? (rawArgs as Record<string, unknown>)
-              : {};
-        if (name) toolCalls.push({ id, name, arguments: parsedArgs });
-      } else if (type === 'queue_handoff' && typeof ev.ticket_id === 'string') {
-        handoffNext = ev.ticket_id;
-      } else if (type === 'done') {
-        if (typeof ev.finish_reason === 'string' && ev.finish_reason.trim()) {
-          finishReason = ev.finish_reason.trim();
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const errJson = parseJsonSafe(errText);
+        const errDetail = (errJson?.error && typeof errJson.error === 'object'
+          ? (errJson.error as Record<string, unknown>)
+          : null);
+        const code =
+          (typeof errDetail?.code === 'string' && errDetail.code) ||
+          (typeof errJson?.error === 'string' && errJson.error) ||
+          extractErrorCode(errText) ||
+          `http_${res.status}`;
+        const msg =
+          (typeof errDetail?.message === 'string' && errDetail.message) ||
+          (typeof errJson?.message === 'string' && errJson.message) ||
+          errText.slice(0, 300) ||
+          `HTTP ${res.status}`;
+
+        if (res.status === 429 && TRANSIENT_429_CODES.has(code) && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
+          rateLimitAttempt++;
+          const maxWait = code === 'rate_limited_tpm' ? 65 : 20;
+          const rawWait = parseRetryAfterSec(res, errJson) ?? 3 * rateLimitAttempt;
+          const waitSecs = Math.min(maxWait, Math.max(1, rawWait));
+          await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+          continue;
         }
-        if (typeof ev.prompt_tokens === 'number') promptTokens = ev.prompt_tokens;
-        if (typeof ev.completion_tokens === 'number') completionTokens = ev.completion_tokens;
-        const usage = ev.usage as Record<string, unknown> | undefined;
-        if (usage) {
-          if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
-          if (typeof usage.completion_tokens === 'number') completionTokens = usage.completion_tokens;
+
+        if (res.status >= 502 && res.status <= 504 && transientAttempt < MAX_TRANSIENT_RETRIES) {
+          transientAttempt++;
+          const waitSecs = Math.min(8, 2 * transientAttempt);
+          await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+          continue;
         }
-      } else if (type === 'error') {
+
         throw new LlmApiError(
-          String(ev.message ?? ev.code ?? 'Openmi Cloud stream error'),
-          typeof ev.status === 'number' ? ev.status : undefined,
-          typeof ev.code === 'string' ? ev.code : undefined
+          `Openmi Cloud error (HTTP ${res.status}): ${msg}`,
+          res.status,
+          code
         );
       }
-    });
+
+      await consumeSseLines(res, callbacks.signal, opts.idleTimeoutMs, (dataLine) => {
+        if (dataLine === '[DONE]') {
+          sawDone = true;
+          if (toolCalls.length > 0) finishReason = 'tool_calls';
+          return 'stop';
+        }
+        let ev: Record<string, unknown>;
+        try {
+          ev = JSON.parse(dataLine) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        const type = String(ev.type ?? '');
+        if (type === 'thinking_delta' && typeof ev.text === 'string') {
+          thinking += ev.text;
+          callbacks.onThinkingDelta(ev.text);
+        } else if (type === 'text_delta' && typeof ev.text === 'string') {
+          thinkParser.push(ev.text);
+        } else if (type === 'tool_call') {
+          const rawId = String(ev.call_id ?? ev.id ?? `call_${Date.now()}_${toolCalls.length}`);
+          const id = deduplicateToolCallId(rawId, seenCallIds, toolCalls.length);
+          const name = String(ev.tool_name ?? ev.name ?? '').trim();
+          const rawArgs = ev.arguments;
+          const parsedArgs =
+            typeof rawArgs === 'string'
+              ? safeJsonObject(rawArgs)
+              : rawArgs && typeof rawArgs === 'object'
+                ? (rawArgs as Record<string, unknown>)
+                : {};
+          if (name) toolCalls.push({ id, name, arguments: parsedArgs });
+        } else if (type === 'queue') {
+          if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
+            queueTicket = ev.ticket_id.trim();
+          }
+        } else if (type === 'queue_handoff') {
+          if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
+            queueTicket = ev.ticket_id.trim();
+          }
+          const rawRetry = typeof ev.retry_after === 'number' ? ev.retry_after : Number(ev.retry_after);
+          handoffRetrySec = Number.isFinite(rawRetry) ? Math.min(5, Math.max(1, rawRetry)) : 2;
+          return 'stop';
+        } else if (type === 'done') {
+          sawDone = true;
+          if (typeof ev.finish_reason === 'string' && ev.finish_reason.trim()) {
+            finishReason = ev.finish_reason.trim();
+          } else if (toolCalls.length > 0) {
+            finishReason = 'tool_calls';
+          }
+          if (typeof ev.prompt_tokens === 'number') promptTokens = ev.prompt_tokens;
+          if (typeof ev.completion_tokens === 'number') completionTokens = ev.completion_tokens;
+          const meta = ev.metadata as Record<string, unknown> | undefined;
+          const resp = ev.response as Record<string, unknown> | undefined;
+          const usage = (ev.usage ?? meta?.usage ?? resp?.usage) as Record<string, unknown> | undefined;
+          if (usage) {
+            if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
+            if (typeof usage.completion_tokens === 'number') completionTokens = usage.completion_tokens;
+          }
+          return 'stop';
+        } else if (type === 'error') {
+          const code = typeof ev.code === 'string' && ev.code ? ev.code : 'stream_error';
+          const message = String(ev.message ?? ev.code ?? 'Openmi Cloud stream error');
+          if (isTransientSseError(code, message)) {
+            if (toolCalls.length > 0) {
+              sawDone = true;
+              finishReason = 'tool_calls';
+              return 'stop';
+            }
+            if (text.length > 0 || thinking.length > 0) {
+              sawDone = true;
+              finishReason = 'interrupted';
+              return 'stop';
+            }
+            if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+              transientSseRetry = true;
+              return 'stop';
+            }
+          }
+          throw new LlmApiError(
+            message,
+            typeof ev.status === 'number' ? ev.status : undefined,
+            code
+          );
+        }
+      });
+    } catch (err) {
+      thinkParser.flush();
+      if (callbacks.signal.aborted) throw err;
+      if (err instanceof LlmApiError) throw err;
+
+      if (toolCalls.length > 0) {
+        return {
+          text,
+          thinking,
+          toolCalls,
+          finishReason: 'tool_calls',
+          hadThinking: thinking.length > 0,
+          promptTokens,
+          completionTokens,
+        };
+      }
+      if (text.length > 0 || thinking.length > 0) {
+        return {
+          text,
+          thinking,
+          toolCalls: [],
+          finishReason: 'interrupted',
+          hadThinking: thinking.length > 0,
+          promptTokens,
+          completionTokens,
+        };
+      }
+      if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+        transientAttempt++;
+        const waitSecs = Math.min(8, 2 * transientAttempt);
+        await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+        continue;
+      }
+      throw err;
+    }
 
     thinkParser.flush();
 
-    if (handoffNext) {
-      queueTicket = handoffNext;
-      handoffs++;
+    if (handoffRetrySec !== null) {
+      if (handoffCount >= MAX_QUEUE_HANDOFFS) {
+        throw new LlmApiError(
+          'Queue wait timed out during high traffic. Please try again.',
+          429,
+          'queue_timeout'
+        );
+      }
+      handoffCount++;
+      await sleepAbortable(handoffRetrySec * opts.retryDelayUnitMs, callbacks.signal);
       continue;
+    }
+
+    if (transientSseRetry) {
+      transientAttempt++;
+      const waitSecs = Math.min(8, 2 * transientAttempt);
+      await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+      continue;
+    }
+
+    if (!sawDone && !callbacks.signal.aborted) {
+      if (toolCalls.length > 0) {
+        finishReason = 'tool_calls';
+      } else if (text.length > 0 || thinking.length > 0) {
+        finishReason = 'interrupted';
+      } else if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+        transientAttempt++;
+        const waitSecs = Math.min(8, 2 * transientAttempt);
+        await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+        continue;
+      } else {
+        throw new LlmApiError(
+          'The provider closed the stream before finishing its response. Please try again.',
+          502,
+          'stream_truncated'
+        );
+      }
     }
 
     return {
@@ -230,7 +508,7 @@ async function streamOpenmiCloud(
     };
   }
 
-  throw new Error('Openmi Cloud queue handoff limit exceeded. Please retry.');
+  throw new DOMException('Aborted', 'AbortError');
 }
 
 async function streamOpenAiCompatible(
@@ -238,7 +516,8 @@ async function streamOpenAiCompatible(
   model: string,
   messages: LlmMessage[],
   tools: ToolDefinition[],
-  callbacks: StreamCallbacks
+  callbacks: StreamCallbacks,
+  opts: { idleTimeoutMs: number; retryDelayUnitMs: number }
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const headers: Record<string, string> = {
@@ -252,145 +531,243 @@ async function streamOpenAiCompatible(
     headers['X-Title'] = 'Openmi Desktop';
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model,
-      messages,
-      ...(tools.length > 0 ? { tools } : {}),
-      stream: true,
-    }),
-    signal: callbacks.signal,
-  });
+  let transientAttempt = 0;
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new LlmApiError(
-      `${provider.name} error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
-      res.status,
-      extractErrorCode(errText)
+  while (!callbacks.signal.aborted) {
+    let text = '';
+    let thinking = '';
+    let finishReason = 'stop';
+    let sawDone = false;
+    let promptTokens: number | undefined;
+    let completionTokens: number | undefined;
+    const pendingCalls = new Map<number, { id: string; name: string; argsText: string }>();
+
+    const thinkParser = new ThinkTagStreamParser(
+      (chunk) => {
+        thinking += chunk;
+        callbacks.onThinkingDelta(chunk);
+      },
+      (chunk) => {
+        text += chunk;
+        callbacks.onTextDelta(chunk);
+      }
     );
+
+    const finalizeToolCalls = (requireValidJson: boolean): { calls: LlmToolCall[]; hadCorrupt: boolean } => {
+      const seenCallIds = new Set<string>();
+      const calls: LlmToolCall[] = [];
+      let hadCorrupt = false;
+      let idx = 0;
+      for (const tc of pendingCalls.values()) {
+        if (!tc.name.trim()) continue;
+        const parsed = parseStrictJsonObject(tc.argsText);
+        if (parsed === null) {
+          if (requireValidJson) {
+            hadCorrupt = true;
+            continue;
+          }
+        }
+        calls.push({
+          id: deduplicateToolCallId(tc.id, seenCallIds, idx++),
+          name: tc.name.trim(),
+          arguments: parsed ?? {},
+        });
+      }
+      return { calls, hadCorrupt };
+    };
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          messages,
+          ...(tools.length > 0 ? { tools } : {}),
+          stream: true,
+        }),
+        signal: callbacks.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const errJson = parseJsonSafe(errText);
+        if (
+          (res.status === 429 || (res.status >= 502 && res.status <= 504)) &&
+          transientAttempt < MAX_TRANSIENT_RETRIES
+        ) {
+          transientAttempt++;
+          const waitSecs = Math.min(
+            20,
+            Math.max(1, parseRetryAfterSec(res, errJson) ?? 2 * transientAttempt)
+          );
+          await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+          continue;
+        }
+        throw new LlmApiError(
+          `${provider.name} error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+          res.status,
+          extractErrorCode(errText)
+        );
+      }
+
+      await consumeSseLines(res, callbacks.signal, opts.idleTimeoutMs, (dataLine) => {
+        if (dataLine === '[DONE]') {
+          sawDone = true;
+          return 'stop';
+        }
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(dataLine) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        const usage = parsed.usage as Record<string, unknown> | undefined;
+        if (usage) {
+          if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
+          if (typeof usage.completion_tokens === 'number') completionTokens = usage.completion_tokens;
+        }
+
+        const choices = Array.isArray(parsed.choices) ? (parsed.choices as Array<Record<string, unknown>>) : [];
+        const choice0 = choices[0];
+        if (typeof choice0?.finish_reason === 'string' && choice0.finish_reason.trim()) {
+          finishReason = choice0.finish_reason.trim();
+          sawDone = true;
+        }
+        const delta = (choice0?.delta ?? {}) as Record<string, unknown>;
+
+        const reasoningChunk =
+          typeof delta.reasoning_content === 'string' && delta.reasoning_content
+            ? delta.reasoning_content
+            : typeof delta.reasoning === 'string' && delta.reasoning
+              ? delta.reasoning
+              : null;
+        if (reasoningChunk) {
+          thinking += reasoningChunk;
+          callbacks.onThinkingDelta(reasoningChunk);
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          thinkParser.push(delta.content);
+        }
+
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls as Array<Record<string, unknown>>) {
+            const idx = Number(tc.index ?? 0);
+            const existing = pendingCalls.get(idx) ?? {
+              id: `call_${Date.now()}_${idx}`,
+              name: '',
+              argsText: '',
+            };
+            if (typeof tc.id === 'string' && tc.id) existing.id = tc.id;
+            const fn = (tc.function ?? {}) as Record<string, unknown>;
+            if (typeof fn.name === 'string' && fn.name) existing.name += fn.name;
+            if (typeof fn.arguments === 'string' && fn.arguments) existing.argsText += fn.arguments;
+            pendingCalls.set(idx, existing);
+          }
+        }
+      });
+    } catch (err) {
+      thinkParser.flush();
+      if (callbacks.signal.aborted) throw err;
+      if (err instanceof LlmApiError) throw err;
+
+      const { calls } = finalizeToolCalls(true);
+      if (calls.length > 0) {
+        return {
+          text,
+          thinking,
+          toolCalls: calls,
+          finishReason: 'tool_calls',
+          hadThinking: thinking.length > 0,
+          promptTokens,
+          completionTokens,
+        };
+      }
+      if (text.length > 0 || thinking.length > 0 || pendingCalls.size > 0) {
+        return {
+          text,
+          thinking,
+          toolCalls: [],
+          finishReason: 'interrupted',
+          hadThinking: thinking.length > 0,
+          promptTokens,
+          completionTokens,
+        };
+      }
+      if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+        transientAttempt++;
+        const waitSecs = Math.min(8, 2 * transientAttempt);
+        await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+        continue;
+      }
+      throw err;
+    }
+
+    thinkParser.flush();
+
+    const requireValidJson = !sawDone || finishReason === 'length';
+    const { calls: toolCalls, hadCorrupt } = finalizeToolCalls(requireValidJson);
+
+    if (!sawDone && !callbacks.signal.aborted) {
+      if (toolCalls.length > 0) {
+        finishReason = 'tool_calls';
+      } else if (text.length > 0 || thinking.length > 0 || hadCorrupt) {
+        finishReason = 'interrupted';
+      } else if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+        transientAttempt++;
+        const waitSecs = Math.min(8, 2 * transientAttempt);
+        await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+        continue;
+      } else {
+        throw new LlmApiError(
+          `${provider.name} closed the stream before finishing its response. Please try again.`,
+          502,
+          'stream_truncated'
+        );
+      }
+    } else if (hadCorrupt && toolCalls.length === 0 && finishReason !== 'length') {
+      finishReason = 'interrupted';
+    }
+
+    return {
+      text,
+      thinking,
+      toolCalls,
+      finishReason,
+      hadThinking: thinking.length > 0,
+      promptTokens,
+      completionTokens,
+    };
   }
 
-  let text = '';
-  let thinking = '';
-  let finishReason = 'stop';
-  let promptTokens: number | undefined;
-  let completionTokens: number | undefined;
-  const pendingCalls = new Map<number, { id: string; name: string; argsText: string }>();
-
-  const thinkParser = new ThinkTagStreamParser(
-    (chunk) => {
-      thinking += chunk;
-      callbacks.onThinkingDelta(chunk);
-    },
-    (chunk) => {
-      text += chunk;
-      callbacks.onTextDelta(chunk);
-    }
-  );
-
-  await consumeSseLines(res, callbacks.signal, (dataLine) => {
-    if (dataLine === '[DONE]') return;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(dataLine) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    const usage = parsed.usage as Record<string, unknown> | undefined;
-    if (usage) {
-      if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
-      if (typeof usage.completion_tokens === 'number') completionTokens = usage.completion_tokens;
-    }
-
-    const choices = Array.isArray(parsed.choices) ? (parsed.choices as Array<Record<string, unknown>>) : [];
-    const choice0 = choices[0];
-    if (typeof choice0?.finish_reason === 'string' && choice0.finish_reason.trim()) {
-      finishReason = choice0.finish_reason.trim();
-    }
-    const delta = (choice0?.delta ?? {}) as Record<string, unknown>;
-
-    const reasoningChunk =
-      typeof delta.reasoning_content === 'string' && delta.reasoning_content
-        ? delta.reasoning_content
-        : typeof delta.reasoning === 'string' && delta.reasoning
-          ? delta.reasoning
-          : null;
-    if (reasoningChunk) {
-      thinking += reasoningChunk;
-      callbacks.onThinkingDelta(reasoningChunk);
-    }
-    if (typeof delta.content === 'string' && delta.content) {
-      thinkParser.push(delta.content);
-    }
-
-    if (Array.isArray(delta.tool_calls)) {
-      for (const tc of delta.tool_calls as Array<Record<string, unknown>>) {
-        const idx = Number(tc.index ?? 0);
-        const existing = pendingCalls.get(idx) ?? {
-          id: `call_${Date.now()}_${idx}`,
-          name: '',
-          argsText: '',
-        };
-        if (typeof tc.id === 'string' && tc.id) existing.id = tc.id;
-        const fn = (tc.function ?? {}) as Record<string, unknown>;
-        if (typeof fn.name === 'string' && fn.name) existing.name += fn.name;
-        if (typeof fn.arguments === 'string' && fn.arguments) existing.argsText += fn.arguments;
-        pendingCalls.set(idx, existing);
-      }
-    }
-  });
-
-  thinkParser.flush();
-
-  const toolCalls: LlmToolCall[] = Array.from(pendingCalls.values())
-    .filter((tc) => tc.name)
-    .map((tc) => ({
-      id: tc.id,
-      name: tc.name,
-      arguments: safeJsonObject(tc.argsText),
-    }));
-
-  return {
-    text,
-    thinking,
-    toolCalls,
-    finishReason,
-    hadThinking: thinking.length > 0,
-    promptTokens,
-    completionTokens,
-  };
+  throw new DOMException('Aborted', 'AbortError');
 }
 
-async function streamAnthropic(
-  provider: ByokProviderConfig,
-  model: string,
-  messages: LlmMessage[],
-  tools: ToolDefinition[],
-  callbacks: StreamCallbacks
-): Promise<StreamTurnResult> {
-  const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/messages`;
-  const systemMsg = messages
-    .filter((m) => m.role === 'system')
-    .map((m) => m.content)
-    .join('\n\n');
-
+export function buildAnthropicMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
   const anthropicMessages: Array<Record<string, unknown>> = [];
+
+  const pushUserBlock = (block: Record<string, unknown>) => {
+    const prev = anthropicMessages[anthropicMessages.length - 1];
+    if (prev && prev.role === 'user') {
+      const prevContent = prev.content;
+      if (Array.isArray(prevContent)) {
+        prevContent.push(block);
+      } else if (typeof prevContent === 'string') {
+        prev.content = prevContent ? [{ type: 'text', text: prevContent }, block] : [block];
+      }
+      return;
+    }
+    anthropicMessages.push({ role: 'user', content: [block] });
+  };
+
   for (const m of messages) {
     if (m.role === 'system') continue;
     if (m.role === 'tool') {
-      anthropicMessages.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: m.tool_call_id ?? 'tool_0',
-            content: m.content,
-          },
-        ],
+      pushUserBlock({
+        type: 'tool_result',
+        tool_use_id: m.tool_call_id ?? 'tool_0',
+        content: m.content,
       });
     } else if (m.role === 'assistant' && m.tool_calls?.length) {
       const blocks: Array<Record<string, unknown>> = [];
@@ -404,158 +781,330 @@ async function streamAnthropic(
         });
       }
       anthropicMessages.push({ role: 'assistant', content: blocks });
+    } else if (m.role === 'user') {
+      const prev = anthropicMessages[anthropicMessages.length - 1];
+      if (prev && prev.role === 'user') {
+        pushUserBlock({ type: 'text', text: m.content });
+      } else {
+        anthropicMessages.push({ role: 'user', content: m.content });
+      }
     } else {
       anthropicMessages.push({ role: m.role, content: m.content });
     }
   }
 
+  return anthropicMessages;
+}
+
+async function streamAnthropic(
+  provider: ByokProviderConfig,
+  model: string,
+  messages: LlmMessage[],
+  tools: ToolDefinition[],
+  callbacks: StreamCallbacks,
+  opts: { idleTimeoutMs: number; retryDelayUnitMs: number }
+): Promise<StreamTurnResult> {
+  const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/messages`;
+  const systemMsg = messages
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content)
+    .join('\n\n');
+
+  const anthropicMessages = buildAnthropicMessages(messages);
   const anthropicTools = tools.map((t: ToolDefinition) => ({
     name: t.function.name,
     description: t.function.description,
     input_schema: t.function.parameters,
   }));
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': provider.apiKey.trim(),
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 8192,
-      system: systemMsg || undefined,
-      messages: anthropicMessages,
-      ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
-      stream: true,
-    }),
-    signal: callbacks.signal,
-  });
+  let transientAttempt = 0;
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new LlmApiError(
-      `Anthropic error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
-      res.status,
-      extractErrorCode(errText)
-    );
+  while (!callbacks.signal.aborted) {
+    let text = '';
+    let thinking = '';
+    let finishReason = 'stop';
+    let sawDone = false;
+    let promptTokens: number | undefined;
+    let completionTokens: number | undefined;
+    const blocks = new Map<number, { type: string; id: string; name: string; argsText: string }>();
+
+    const finalizeToolCalls = (requireValidJson: boolean): { calls: LlmToolCall[]; hadCorrupt: boolean } => {
+      const seenCallIds = new Set<string>();
+      const calls: LlmToolCall[] = [];
+      let hadCorrupt = false;
+      let idx = 0;
+      for (const b of blocks.values()) {
+        if (b.type !== 'tool_use' || !b.name.trim()) continue;
+        const parsed = parseStrictJsonObject(b.argsText);
+        if (parsed === null && requireValidJson) {
+          hadCorrupt = true;
+          continue;
+        }
+        calls.push({
+          id: deduplicateToolCallId(b.id, seenCallIds, idx++),
+          name: b.name.trim(),
+          arguments: parsed ?? {},
+        });
+      }
+      return { calls, hadCorrupt };
+    };
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': provider.apiKey.trim(),
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 8192,
+          system: systemMsg || undefined,
+          messages: anthropicMessages,
+          ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
+          stream: true,
+        }),
+        signal: callbacks.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const errJson = parseJsonSafe(errText);
+        if (
+          (res.status === 429 || res.status === 529 || (res.status >= 502 && res.status <= 504)) &&
+          transientAttempt < MAX_TRANSIENT_RETRIES
+        ) {
+          transientAttempt++;
+          const waitSecs = Math.min(
+            20,
+            Math.max(1, parseRetryAfterSec(res, errJson) ?? 2 * transientAttempt)
+          );
+          await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+          continue;
+        }
+        throw new LlmApiError(
+          `Anthropic error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+          res.status,
+          extractErrorCode(errText)
+        );
+      }
+
+      await consumeSseLines(res, callbacks.signal, opts.idleTimeoutMs, (dataLine) => {
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(dataLine) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        const type = String(parsed.type ?? '');
+        if (type === 'message_start') {
+          const message = parsed.message as Record<string, unknown> | undefined;
+          const usage = message?.usage as Record<string, unknown> | undefined;
+          if (typeof usage?.input_tokens === 'number') promptTokens = usage.input_tokens;
+        } else if (type === 'message_delta') {
+          const delta = (parsed.delta ?? {}) as Record<string, unknown>;
+          if (delta.stop_reason === 'max_tokens') {
+            finishReason = 'length';
+            sawDone = true;
+          } else if (typeof delta.stop_reason === 'string' && delta.stop_reason.trim()) {
+            finishReason = delta.stop_reason.trim();
+            sawDone = true;
+          }
+          const usage = parsed.usage as Record<string, unknown> | undefined;
+          if (typeof usage?.output_tokens === 'number') completionTokens = usage.output_tokens;
+        } else if (type === 'message_stop') {
+          sawDone = true;
+          return 'stop';
+        } else if (type === 'content_block_start') {
+          const idx = Number(parsed.index ?? 0);
+          const cb = (parsed.content_block ?? {}) as Record<string, unknown>;
+          blocks.set(idx, {
+            type: String(cb.type ?? ''),
+            id: String(cb.id ?? `call_${Date.now()}_${idx}`),
+            name: String(cb.name ?? ''),
+            argsText: '',
+          });
+        } else if (type === 'content_block_delta') {
+          const idx = Number(parsed.index ?? 0);
+          const delta = (parsed.delta ?? {}) as Record<string, unknown>;
+          const dt = String(delta.type ?? '');
+          if (dt === 'thinking_delta' && typeof delta.thinking === 'string') {
+            thinking += delta.thinking;
+            callbacks.onThinkingDelta(delta.thinking);
+          } else if (dt === 'text_delta' && typeof delta.text === 'string') {
+            text += delta.text;
+            callbacks.onTextDelta(delta.text);
+          } else if (dt === 'input_json_delta' && typeof delta.partial_json === 'string') {
+            const block = blocks.get(idx);
+            if (block) block.argsText += delta.partial_json;
+          }
+        }
+      });
+    } catch (err) {
+      if (callbacks.signal.aborted) throw err;
+      if (err instanceof LlmApiError) throw err;
+
+      const { calls } = finalizeToolCalls(true);
+      if (calls.length > 0) {
+        return {
+          text,
+          thinking,
+          toolCalls: calls,
+          finishReason: 'tool_calls',
+          hadThinking: thinking.length > 0,
+          promptTokens,
+          completionTokens,
+        };
+      }
+      if (text.length > 0 || thinking.length > 0 || blocks.size > 0) {
+        return {
+          text,
+          thinking,
+          toolCalls: [],
+          finishReason: 'interrupted',
+          hadThinking: thinking.length > 0,
+          promptTokens,
+          completionTokens,
+        };
+      }
+      if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+        transientAttempt++;
+        const waitSecs = Math.min(8, 2 * transientAttempt);
+        await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+        continue;
+      }
+      throw err;
+    }
+
+    const requireValidJson = !sawDone || finishReason === 'length';
+    const { calls: toolCalls, hadCorrupt } = finalizeToolCalls(requireValidJson);
+
+    if (!sawDone && !callbacks.signal.aborted) {
+      if (toolCalls.length > 0) {
+        finishReason = 'tool_calls';
+      } else if (text.length > 0 || thinking.length > 0 || hadCorrupt) {
+        finishReason = 'interrupted';
+      } else if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+        transientAttempt++;
+        const waitSecs = Math.min(8, 2 * transientAttempt);
+        await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+        continue;
+      } else {
+        throw new LlmApiError(
+          'Anthropic closed the stream before finishing its response. Please try again.',
+          502,
+          'stream_truncated'
+        );
+      }
+    } else if (hadCorrupt && toolCalls.length === 0 && finishReason !== 'length') {
+      finishReason = 'interrupted';
+    }
+
+    return {
+      text,
+      thinking,
+      toolCalls,
+      finishReason,
+      hadThinking: thinking.length > 0,
+      promptTokens,
+      completionTokens,
+    };
   }
 
-  let text = '';
-  let thinking = '';
-  let finishReason = 'stop';
-  let promptTokens: number | undefined;
-  let completionTokens: number | undefined;
-  const blocks = new Map<number, { type: string; id: string; name: string; argsText: string }>();
+  throw new DOMException('Aborted', 'AbortError');
+}
 
-  await consumeSseLines(res, callbacks.signal, (dataLine) => {
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(dataLine) as Record<string, unknown>;
-    } catch {
-      return;
-    }
+type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>;
 
-    const type = String(parsed.type ?? '');
-    if (type === 'message_start') {
-      const message = parsed.message as Record<string, unknown> | undefined;
-      const usage = message?.usage as Record<string, unknown> | undefined;
-      if (typeof usage?.input_tokens === 'number') promptTokens = usage.input_tokens;
-    } else if (type === 'message_delta') {
-      const delta = (parsed.delta ?? {}) as Record<string, unknown>;
-      if (delta.stop_reason === 'max_tokens') {
-        finishReason = 'length';
-      } else if (typeof delta.stop_reason === 'string' && delta.stop_reason.trim()) {
-        finishReason = delta.stop_reason.trim();
+async function readWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+  signal: AbortSignal
+): Promise<StreamReadResult> {
+  if (idleTimeoutMs <= 0) return reader.read();
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  try {
+    return await new Promise<StreamReadResult>((resolve, reject) => {
+      timer = setTimeout(() => {
+        void reader.cancel().catch(() => {});
+        reject(new StreamIdleTimeoutError(idleTimeoutMs));
+      }, idleTimeoutMs);
+
+      onAbort = () => {
+        if (timer) clearTimeout(timer);
+        void reader.cancel().catch(() => {});
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
       }
-      const usage = parsed.usage as Record<string, unknown> | undefined;
-      if (typeof usage?.output_tokens === 'number') completionTokens = usage.output_tokens;
-    } else if (type === 'content_block_start') {
-      const idx = Number(parsed.index ?? 0);
-      const cb = (parsed.content_block ?? {}) as Record<string, unknown>;
-      blocks.set(idx, {
-        type: String(cb.type ?? ''),
-        id: String(cb.id ?? `call_${Date.now()}_${idx}`),
-        name: String(cb.name ?? ''),
-        argsText: '',
-      });
-    } else if (type === 'content_block_delta') {
-      const idx = Number(parsed.index ?? 0);
-      const delta = (parsed.delta ?? {}) as Record<string, unknown>;
-      const dt = String(delta.type ?? '');
-      if (dt === 'thinking_delta' && typeof delta.thinking === 'string') {
-        thinking += delta.thinking;
-        callbacks.onThinkingDelta(delta.thinking);
-      } else if (dt === 'text_delta' && typeof delta.text === 'string') {
-        text += delta.text;
-        callbacks.onTextDelta(delta.text);
-      } else if (dt === 'input_json_delta' && typeof delta.partial_json === 'string') {
-        const block = blocks.get(idx);
-        if (block) block.argsText += delta.partial_json;
-      }
-    }
-  });
+      signal.addEventListener('abort', onAbort, { once: true });
 
-  const toolCalls: LlmToolCall[] = Array.from(blocks.values())
-    .filter((b) => b.type === 'tool_use' && b.name)
-    .map((b) => ({
-      id: b.id,
-      name: b.name,
-      arguments: safeJsonObject(b.argsText),
-    }));
-
-  return {
-    text,
-    thinking,
-    toolCalls,
-    finishReason,
-    hadThinking: thinking.length > 0,
-    promptTokens,
-    completionTokens,
-  };
+      reader.read().then(resolve, reject);
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 async function consumeSseLines(
   res: Response,
   signal: AbortSignal,
-  onData: (data: string) => void
+  idleTimeoutMs: number,
+  onData: (data: string) => 'stop' | void
 ): Promise<void> {
   if (!res.body) return;
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let stopped = false;
 
-  const processLine = (line: string) => {
+  const processLine = (line: string): boolean => {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith(':')) return;
+    if (!trimmed || trimmed.startsWith(':')) return false;
     if (trimmed.startsWith('data:')) {
       const payload = trimmed.slice(5).trim();
-      if (payload) onData(payload);
+      if (payload) {
+        if (onData(payload) === 'stop') {
+          stopped = true;
+          return true;
+        }
+      }
     }
+    return false;
   };
 
   try {
-    while (true) {
+    while (!stopped) {
       if (signal.aborted) break;
-      const { value, done } = await reader.read();
+      const { value, done } = await readWithIdleTimeout(reader, idleTimeoutMs, signal);
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
       for (const line of lines) {
-        processLine(line);
+        if (processLine(line)) break;
       }
     }
-    if (!signal.aborted) {
+    if (!stopped && !signal.aborted) {
       buffer += decoder.decode();
       if (buffer.trim()) {
         for (const line of buffer.split(/\r?\n/)) {
-          processLine(line);
+          if (processLine(line)) break;
         }
       }
     }
   } finally {
+    if (stopped || signal.aborted) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }
