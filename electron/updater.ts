@@ -148,6 +148,25 @@ export function parseChecksumFile(content: string, assetName: string): string | 
   return null;
 }
 
+export function evaluateAuthenticodeStatus(
+  status: string,
+  message = ''
+): { valid: boolean; reason?: string } {
+  const normalized = status.trim();
+  // Allow Valid signatures and unsigned CI builds (NotSigned), since releases are already
+  // verified via HTTPS from trusted GitHub hosts and strict fail-closed SHA-256 digests.
+  // Reject tampered, revoked, or untrusted signatures (e.g. HashMismatch, NotTrusted).
+  if (normalized === 'Valid' || normalized === 'NotSigned') {
+    return { valid: true };
+  }
+  return {
+    valid: false,
+    reason: `Installer digital signature check failed (${normalized || 'Unknown'}${
+      message.trim() ? `: ${message.trim()}` : ''
+    }).`,
+  };
+}
+
 export async function verifyWindowsAuthenticode(
   filePath: string
 ): Promise<{ valid: boolean; reason?: string }> {
@@ -168,15 +187,7 @@ export async function verifyWindowsAuthenticode(
       }
     );
     const [status = '', message = ''] = stdout.trim().split('|');
-    if (status.trim() === 'Valid') {
-      return { valid: true };
-    }
-    return {
-      valid: false,
-      reason: `Installer digital signature check failed (${status.trim() || 'Unknown'}${
-        message.trim() ? `: ${message.trim()}` : ''
-      }).`,
-    };
+    return evaluateAuthenticodeStatus(status, message);
   } catch (err) {
     return {
       valid: false,

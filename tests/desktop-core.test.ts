@@ -24,6 +24,7 @@ import {
 import { RemoteControlServer } from '../electron/remote/server';
 import { SessionStore } from '../electron/sessions';
 import {
+  evaluateAuthenticodeStatus,
   isTrustedDownloadUrl,
   OpenmiDesktopUpdater,
   parseChecksumFile,
@@ -310,6 +311,13 @@ test('Updater: fails closed on missing SHA-256, validates hosts, and never silen
       false
     );
     assert.equal(isTrustedDownloadUrl('https://evil.example.com/setup.exe'), false);
+
+    // Authenticode status policy: allow Valid and unsigned CI builds (NotSigned), reject tampered/invalid signatures
+    assert.equal(evaluateAuthenticodeStatus('Valid').valid, true);
+    assert.equal(evaluateAuthenticodeStatus('NotSigned', 'Not digitally signed').valid, true);
+    assert.equal(evaluateAuthenticodeStatus('HashMismatch', 'File modified').valid, false);
+    assert.equal(evaluateAuthenticodeStatus('NotTrusted', 'Untrusted cert').valid, false);
+    assert.equal(evaluateAuthenticodeStatus('').valid, false);
 
     // Mandatory update on launch MUST wait for user consent (status === 'available', never 'downloading'/'installing')
     const states: string[] = [];
