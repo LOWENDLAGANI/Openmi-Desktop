@@ -1,0 +1,85 @@
+import type { OpenmiBridge, CloudAuthState } from '../../electron/preload';
+import type {
+  ActionItemType,
+  AgentEvent,
+  ApprovalRequestEvent,
+  ByokProviderConfig,
+  ByokProviderId,
+  CheckpointRecord,
+  CloudCredits,
+  CloudModel,
+  CloudModelsResponse,
+  CloudProviderInfo,
+  McpServerConfig,
+  OpenmiConfig,
+  PermissionMode,
+  SessionRecord,
+  SessionSummary,
+  WorkspaceInfo,
+} from '../../electron/agent/types';
+import type { VersionGateResult } from '../../electron/cloud';
+
+export type {
+  ActionItemType,
+  AgentEvent,
+  ApprovalRequestEvent,
+  ByokProviderConfig,
+  ByokProviderId,
+  CheckpointRecord,
+  CloudAuthState,
+  CloudCredits,
+  CloudModel,
+  CloudModelsResponse,
+  CloudProviderInfo,
+  McpServerConfig,
+  OpenmiBridge,
+  OpenmiConfig,
+  PermissionMode,
+  SessionRecord,
+  SessionSummary,
+  VersionGateResult,
+  WorkspaceInfo,
+};
+
+export interface DiffProposal {
+  itemId: string;
+  filePath: string;
+  changeType: 'created' | 'modified' | 'deleted';
+  diff: string;
+  addedLines: number;
+  removedLines: number;
+}
+
+export interface FeedItem {
+  itemId: string;
+  itemType: ActionItemType;
+  target?: string;
+  label?: string;
+  content: string;
+  status: 'running' | 'done' | 'error' | 'rejected';
+  summary?: string;
+  diff?: DiffProposal;
+  timestamp: string;
+}
+
+export interface FeedTurn {
+  turnId: string;
+  prompt: string;
+  model: string;
+  timestamp: string;
+  status: 'running' | 'paused' | 'success' | 'cancelled' | 'error';
+  error?: string;
+  items: FeedItem[];
+  checkpoints: Array<{
+    checkpointId: string;
+    timestamp: string;
+    summary: string;
+    files: string[];
+  }>;
+}
+
+declare global {
+  interface Window {
+    openmi: OpenmiBridge;
+  }
+}

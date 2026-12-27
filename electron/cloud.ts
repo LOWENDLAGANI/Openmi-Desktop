@@ -1,0 +1,352 @@
+import type {
+  CloudCredits,
+  CloudModel,
+  CloudModelsResponse,
+  CloudProviderInfo,
+  CloudSession,
+} from './agent/types';
+import { ConfigStore } from './config';
+
+export const OPENMI_SUPABASE_URL = 'https://umjlmqeghfrfpduhkits.supabase.co';
+export const OPENMI_PUBLISHABLE_KEY = 'sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db';
+export const OPENMI_APP_VERSION = '1.0.0';
+export const OPENMI_PAY_URL = 'https://www.openmi.space/pay';
+
+export interface VersionGateResult {
+  allowed: boolean;
+  minVersion: string;
+  forceUpdate: boolean;
+  downloadUrl: string;
+  message: string;
+}
+
+/**
+ * Direct Openmi Cloud client running in the Electron Node main process
+ * (avoids browser Origin headers blocked by Supabase Edge Function CORS).
+ * Matches Openmi-Android and openmi-website contracts.
+ */
+export class OpenmiCloudClient {
+  private readonly configStore: ConfigStore;
+  private refreshPromise: Promise<CloudSession | null> | null = null;
+
+  constructor(configStore: ConfigStore) {
+    this.configStore = configStore;
+  }
+
+  private baseHeaders(accessToken?: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      apikey: OPENMI_PUBLISHABLE_KEY,
+      'Content-Type': 'application/json',
+      'X-Openmi-Client': 'desktop',
+      'X-Openmi-Version': OPENMI_APP_VERSION,
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+    return headers;
+  }
+
+  getSession(): CloudSession | null {
+    return this.configStore.loadCloudSession();
+  }
+
+  async ensureValidSession(): Promise<CloudSession | null> {
+    const session = this.configStore.loadCloudSession();
+    if (!session) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (session.expiresAt > nowSec + 90) {
+      return session;
+    }
+
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.refreshToken(session.refreshToken).finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    return this.refreshPromise;
+  }
+
+  async checkClientVersion(): Promise<VersionGateResult> {
+    try {
+      const res = await fetch(
+        `${OPENMI_SUPABASE_URL}/functions/v1/client-version?platform=desktop&version=${encodeURIComponent(OPENMI_APP_VERSION)}`,
+        { headers: this.baseHeaders() }
+      );
+      const data = (await res.json()) as Record<string, unknown>;
+      return {
+        allowed: data.allowed !== false,
+        minVersion: String(data.min_version ?? data.min_desktop_version ?? OPENMI_APP_VERSION),
+        forceUpdate: Boolean(data.force_update ?? data.desktop_force_update ?? false),
+        downloadUrl: String(data.download_url ?? 'https://www.openmi.space/download'),
+        message: String(data.message ?? ''),
+      };
+    } catch {
+      return {
+        allowed: true,
+        minVersion: OPENMI_APP_VERSION,
+        forceUpdate: false,
+        downloadUrl: 'https://www.openmi.space/download',
+        message: '',
+      };
+    }
+  }
+
+  async signInWithEmail(email: string, password: string): Promise<CloudSession> {
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: this.baseHeaders(),
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new Error(String(data.error_description ?? data.msg ?? data.error ?? 'Sign-in failed'));
+    }
+    return this.persistAuthResponse(data);
+  }
+
+  async signUpWithEmail(email: string, password: string): Promise<{ session: CloudSession | null; needsVerification: boolean }> {
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/signup`, {
+      method: 'POST',
+      headers: this.baseHeaders(),
+      body: JSON.stringify({
+        email: email.trim(),
+        password,
+        data: { signup_platform: 'desktop' },
+      }),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new Error(String(data.error_description ?? data.msg ?? data.error ?? 'Sign-up failed'));
+    }
+    if (typeof data.access_token === 'string' && typeof data.refresh_token === 'string') {
+      return { session: this.persistAuthResponse(data), needsVerification: false };
+    }
+    return { session: null, needsVerification: true };
+  }
+
+  /**
+   * Exchanges an 8-character Quick Login code issued from openmi.space/dashboard
+   * via /functions/v1/quick-login/exchange + Supabase verifyOtp.
+   */
+  async signInWithQuickCode(code: string): Promise<CloudSession> {
+    const cleanCode = code.trim().toUpperCase();
+    const exchangeRes = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/quick-login/exchange`, {
+      method: 'POST',
+      headers: this.baseHeaders(),
+      body: JSON.stringify({ code: cleanCode }),
+    });
+    const exchangeData = (await exchangeRes.json()) as Record<string, unknown>;
+    if (!exchangeRes.ok || !exchangeData.token_hash) {
+      throw new Error(String(exchangeData.error ?? exchangeData.message ?? 'Invalid or expired Quick Login code'));
+    }
+
+    const verifyRes = await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/verify`, {
+      method: 'POST',
+      headers: this.baseHeaders(),
+      body: JSON.stringify({
+        type: String(exchangeData.verification_type ?? 'magiclink'),
+        token_hash: String(exchangeData.token_hash),
+      }),
+    });
+    const verifyData = (await verifyRes.json()) as Record<string, unknown>;
+    if (!verifyRes.ok) {
+      throw new Error(String(verifyData.error_description ?? verifyData.msg ?? 'Quick Login verification failed'));
+    }
+    return this.persistAuthResponse(verifyData);
+  }
+
+  private async refreshToken(refreshToken: string): Promise<CloudSession | null> {
+    try {
+      const res = await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: this.baseHeaders(),
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!res.ok) {
+        this.configStore.saveCloudSession(null);
+        return null;
+      }
+      const data = (await res.json()) as Record<string, unknown>;
+      return this.persistAuthResponse(data);
+    } catch {
+      return null;
+    }
+  }
+
+  private persistAuthResponse(data: Record<string, unknown>): CloudSession {
+    const user = (data.user ?? {}) as Record<string, unknown>;
+    const expiresIn = Number(data.expires_in ?? 3600);
+    const expiresAt = Number(data.expires_at ?? Math.floor(Date.now() / 1000) + expiresIn);
+    const session: CloudSession = {
+      accessToken: String(data.access_token ?? ''),
+      refreshToken: String(data.refresh_token ?? ''),
+      expiresAt,
+      userId: typeof user.id === 'string' ? user.id : undefined,
+      email: typeof user.email === 'string' ? user.email : undefined,
+    };
+    if (!session.accessToken) {
+      throw new Error('Authentication response did not include an access token');
+    }
+    this.configStore.saveCloudSession(session);
+    return session;
+  }
+
+  async signOut(): Promise<void> {
+    const session = this.configStore.loadCloudSession();
+    this.configStore.saveCloudSession(null);
+    if (!session?.accessToken) return;
+    try {
+      await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/logout?scope=local`, {
+        method: 'POST',
+        headers: this.baseHeaders(session.accessToken),
+      });
+    } catch {
+      // Ignore network errors during logout
+    }
+  }
+
+  async getCredits(): Promise<CloudCredits | null> {
+    const session = await this.ensureValidSession();
+    if (!session) return null;
+
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/credits`, {
+      headers: this.baseHeaders(session.accessToken),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch Openmi Cloud credits (HTTP ${res.status})`);
+    }
+    const d = (await res.json()) as Record<string, unknown>;
+    const passRemaining = Number(d.pass_quota_remaining ?? 0);
+    const quotaWallet = Number(d.quota_wallet ?? 0);
+    const debtUnits = Number(d.debt_units ?? 0);
+    const spendable = Math.max(0, passRemaining + quotaWallet - debtUnits);
+
+    return {
+      plan: String(d.plan ?? (d.is_ultra ? 'ultra' : d.is_paid ? 'paid' : 'free')),
+      isPaid: Boolean(d.is_paid ?? d.has_paid),
+      isUltra: Boolean(d.is_ultra),
+      walletCredit: Number(d.wallet_credit ?? d.balance ?? 0),
+      passQuotaRemaining: passRemaining,
+      passQuotaTotal: Number(d.pass_quota_total ?? 0),
+      quotaWallet,
+      debtUnits,
+      dailyTokensUsed: Number(d.daily_tokens_used ?? d.daily_quota_used ?? 0),
+      dailyTokenLimit: Number(d.daily_token_limit ?? d.daily_quota_limit ?? 0),
+      freeStarterQuota: Number(d.free_starter_quota ?? 2_000_000),
+      spendableUnits: spendable,
+      aiEnabled: d.ai_enabled !== false,
+      payUrl: String(d.pay_url ?? OPENMI_PAY_URL),
+    };
+  }
+
+  async getModels(): Promise<CloudModelsResponse> {
+    const session = await this.ensureValidSession();
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/models`, {
+      headers: this.baseHeaders(session?.accessToken),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch model catalog (HTTP ${res.status})`);
+    }
+    const raw = (await res.json()) as unknown;
+    let rawModels: Array<Record<string, unknown>> = [];
+    let freePoolPct: number | null = null;
+
+    if (Array.isArray(raw)) {
+      rawModels = raw as Array<Record<string, unknown>>;
+    } else if (raw && typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      if (Array.isArray(obj.models)) rawModels = obj.models as Array<Record<string, unknown>>;
+      else if (Array.isArray(obj.data)) rawModels = obj.data as Array<Record<string, unknown>>;
+      if (typeof obj.free_pool_availability_pct === 'number') {
+        freePoolPct = obj.free_pool_availability_pct;
+      }
+    }
+
+    const models: CloudModel[] = rawModels
+      .filter((m) => typeof m.id === 'string')
+      .map((m) => {
+        if (freePoolPct === null && typeof m.free_pool_availability_pct === 'number') {
+          freePoolPct = m.free_pool_availability_pct;
+        }
+        return {
+          id: String(m.id),
+          label: String(m.label ?? m.display_name ?? m.id),
+          displayName: String(m.display_name ?? m.label ?? m.id),
+          contextWindow: Number(m.context_window ?? 128_000),
+          paidOnly: Boolean(m.paid_only),
+          ultraOnly: Boolean(m.ultra_only),
+          isByok: Boolean(m.is_byok),
+          providerName: typeof m.provider_name === 'string' ? m.provider_name : undefined,
+          freeUnlimited: Boolean(m.free_unlimited),
+          tokenMultiplier: typeof m.token_multiplier === 'number' ? m.token_multiplier : undefined,
+        };
+      });
+
+    return { models, freePoolAvailabilityPct: freePoolPct };
+  }
+
+  async getCloudProviders(): Promise<CloudProviderInfo[]> {
+    const session = await this.ensureValidSession();
+    if (!session) return [];
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/providers`, {
+      headers: this.baseHeaders(session.accessToken),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as Record<string, unknown>;
+    const list = Array.isArray(data.providers) ? (data.providers as Array<Record<string, unknown>>) : [];
+    return list.map((p) => ({
+      id: String(p.id ?? ''),
+      preset: String(p.preset ?? 'custom'),
+      name: String(p.name ?? p.preset ?? 'Provider'),
+      baseUrl: String(p.base_url ?? ''),
+      apiKeyHint: typeof p.api_key_hint === 'string' ? p.api_key_hint : undefined,
+      models: Array.isArray(p.models)
+        ? p.models.map((m) => (typeof m === 'string' ? m : String((m as Record<string, unknown>).id ?? '')))
+        : [],
+      isFreeApi: Boolean(p.is_free_api),
+      freeApiEnabled: Boolean(p.free_api_enabled),
+    }));
+  }
+
+  async addCloudProvider(input: {
+    preset: string;
+    name: string;
+    baseUrl: string;
+    apiKey: string;
+    models: string[];
+  }): Promise<void> {
+    const session = await this.ensureValidSession();
+    if (!session) throw new Error('Sign in to Openmi Cloud first');
+    const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/providers`, {
+      method: 'POST',
+      headers: this.baseHeaders(session.accessToken),
+      body: JSON.stringify({
+        preset: input.preset,
+        name: input.name,
+        base_url: input.baseUrl,
+        api_key: input.apiKey,
+        models: input.models.map((id) => ({ id, context_window: 128000 })),
+      }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      throw new Error(String(err.error ?? err.message ?? `Failed to save Cloud BYOK provider (HTTP ${res.status})`));
+    }
+  }
+
+  async deleteCloudProvider(providerId: string): Promise<void> {
+    const session = await this.ensureValidSession();
+    if (!session) throw new Error('Sign in to Openmi Cloud first');
+    const res = await fetch(
+      `${OPENMI_SUPABASE_URL}/functions/v1/providers?id=${encodeURIComponent(providerId)}`,
+      {
+        method: 'DELETE',
+        headers: this.baseHeaders(session.accessToken),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to delete provider (HTTP ${res.status})`);
+    }
+  }
+}
