@@ -9,7 +9,7 @@ interface DiffCardProps {
   defaultExpanded?: boolean;
 }
 
-export const DiffCard: React.FC<DiffCardProps> = ({ diff, defaultExpanded = true }) => {
+export const DiffCard: React.FC<DiffCardProps> = ({ diff, defaultExpanded = false }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
   const lines = diff.diff.split('\n');

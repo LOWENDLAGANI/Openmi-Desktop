@@ -81,9 +81,7 @@ const CopyButton: React.FC<{ text: string; label?: string; className?: string }>
 };
 
 const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
-  const [expanded, setExpanded] = useState(
-    item.itemType === 'command' || item.itemType === 'file_edit' || item.itemType === 'file_delete'
-  );
+  const [expanded, setExpanded] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
 
   useEffect(() => {
