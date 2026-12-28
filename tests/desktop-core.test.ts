@@ -9,7 +9,12 @@ import { CheckpointManager } from '../electron/agent/checkpoints';
 import { reconstructMessagesFromSession } from '../electron/agent/engine';
 import { buildAnthropicMessages, streamLlmStep } from '../electron/agent/llm';
 import { PathGuard } from '../electron/agent/pathGuard';
-import { assertSafeWebFetchUrl, executeTool, isPrivateOrLocalIp } from '../electron/agent/tools';
+import {
+  assertSafeWebFetchUrl,
+  executeTool,
+  isPrivateOrLocalIp,
+  parseRequestedCommandTimeoutMs,
+} from '../electron/agent/tools';
 import type { AgentEvent, SessionRecord } from '../electron/agent/types';
 import { OpenmiCloudClient } from '../electron/cloud';
 import { ConfigStore } from '../electron/config';
@@ -1050,4 +1055,167 @@ test('Anthropic messages: merges consecutive tool results and user prompts into 
   assert.equal(blocks[1].type, 'tool_result');
   assert.equal(blocks[2].type, 'text');
 });
+
+test('run_command: resolves promptly when build fails even if a grandchild keeps stdout open', async () => {
+  const userDataDir = makeTempDir('cmd-stuck-data');
+  const workspaceDir = makeTempDir('cmd-stuck-ws');
+  try {
+    const guard = new PathGuard(workspaceDir, 'trusted');
+    const checkpoints = new CheckpointManager(userDataDir);
+
+    const startedAt = Date.now();
+    // Spawn a background sleep that inherits stdout/stderr, then exit with build failure code 1
+    const res = await executeTool(
+      'run_command',
+      { command: 'sleep 15 & echo "Build failed: syntax error" >&2; exit 1', timeout_ms: 10_000 },
+      {
+        sessionId: 'ses_stuck',
+        turnId: 'turn_stuck',
+        itemId: 'item_stuck',
+        guard,
+        checkpoints,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+        onDiffProposed: () => {},
+        onCheckpointSaved: () => {},
+        requestApproval: async () => 'approve',
+      }
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.equal(res.ok, false);
+    assert.match(res.output, /Build failed: syntax error/);
+    assert.equal(res.summary, 'Exit code 1');
+    assert.ok(elapsedMs < 3_000, `Expected prompt exit drain (<3000ms), took ${elapsedMs}ms`);
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('run_command: stops immediately when AbortSignal fires and honors AI-chosen timeout parsing', async () => {
+  assert.equal(parseRequestedCommandTimeoutMs({ timeout_ms: 180_000 }), 180_000);
+  assert.equal(parseRequestedCommandTimeoutMs({ timeout_sec: 90 }), 90_000);
+  assert.equal(parseRequestedCommandTimeoutMs({ timeout: 45 }), 45_000);
+  assert.equal(parseRequestedCommandTimeoutMs({ timeout: 120_000 }), 120_000);
+  assert.equal(parseRequestedCommandTimeoutMs({ timeout_ms: 500 }), 2_000);
+  assert.equal(parseRequestedCommandTimeoutMs({ timeout_ms: 999_999 }), 600_000);
+
+  const userDataDir = makeTempDir('cmd-abort-data');
+  const workspaceDir = makeTempDir('cmd-abort-ws');
+  try {
+    const guard = new PathGuard(workspaceDir, 'trusted');
+    const checkpoints = new CheckpointManager(userDataDir);
+    const controller = new AbortController();
+
+    const startedAt = Date.now();
+    setTimeout(() => controller.abort(), 150);
+
+    const res = await executeTool(
+      'run_command',
+      { command: 'sleep 20', timeout_ms: 30_000 },
+      {
+        sessionId: 'ses_abort',
+        turnId: 'turn_abort',
+        itemId: 'item_abort',
+        guard,
+        checkpoints,
+        signal: controller.signal,
+        onDelta: () => {},
+        onDiffProposed: () => {},
+        onCheckpointSaved: () => {},
+        requestApproval: async () => 'approve',
+      }
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.equal(res.ok, false);
+    assert.equal(res.summary, 'Stopped');
+    assert.ok(elapsedMs < 2_500, `Expected immediate stop (<2500ms), took ${elapsedMs}ms`);
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('LLM Streaming: keeps retrying slow providers across 408/500/524/headers timeout and emits status updates', async () => {
+  let attempt = 0;
+  const statuses: Array<string | null> = [];
+
+  const mockServer = http.createServer((_req, res) => {
+    attempt++;
+    if (attempt === 1) {
+      res.writeHead(408, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Request Timeout' } }));
+      return;
+    }
+    if (attempt === 2) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Temporary internal error' } }));
+      return;
+    }
+    if (attempt === 3) {
+      res.writeHead(524, { 'Content-Type': 'text/plain' });
+      res.end('A timeout occurred');
+      return;
+    }
+    if (attempt === 4) {
+      // Simulate slow provider hanging before sending response headers -> headersTimeout triggers retry
+      setTimeout(() => {
+        if (!res.writableEnded) res.destroy();
+      }, 400);
+      return;
+    }
+    if (attempt === 5) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Service Unavailable' } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ type: 'text_delta', text: 'Recovered after 5 slow failures!' })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'done', finish_reason: 'stop' })}\n\n`);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const addr = mockServer.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const fakeCloudClient = {
+    ensureValidSession: async () => ({
+      accessToken: 'test-token',
+      refreshToken: 'test-refresh',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    }),
+  } as unknown as OpenmiCloudClient;
+
+  try {
+    const res = await streamLlmStep({
+      source: 'cloud',
+      model: 'openmi-default',
+      cloudClient: fakeCloudClient,
+      messages: [{ role: 'user', content: 'Hello' }],
+      includeTools: false,
+      cloudBaseUrl: baseUrl,
+      fetchHeadersTimeoutMs: 60,
+      retryDelayUnitMs: 5,
+      callbacks: {
+        signal: new AbortController().signal,
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+        onStatus: (msg) => statuses.push(msg),
+      },
+    });
+
+    assert.equal(attempt, 6);
+    assert.equal(res.text, 'Recovered after 5 slow failures!');
+    assert.equal(res.finishReason, 'stop');
+    assert.ok(statuses.some((s) => typeof s === 'string' && s.includes('retrying')));
+    assert.equal(statuses[statuses.length - 1], null);
+  } finally {
+    mockServer.closeAllConnections();
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  }
+});
+
 

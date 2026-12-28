@@ -26,10 +26,15 @@ import { SessionStore } from '../sessions';
 import { LlmApiError, streamLlmStep, type LlmMessage } from './llm';
 import { McpManager } from './mcp';
 import { PathGuard } from './pathGuard';
-import { capOutput, executeTool, mapToolToActionType } from './tools';
+import {
+  capOutput,
+  executeTool,
+  mapToolToActionType,
+  parseRequestedCommandTimeoutMs,
+} from './tools';
 
-const MAX_CONTINUATIONS = 5;
-const MAX_EMPTY_RETRIES = 2;
+const MAX_CONTINUATIONS = 12;
+const MAX_EMPTY_RETRIES = 5;
 const LOOP_DETECTION_THRESHOLD = 3;
 
 interface ActiveTurnState {
@@ -37,6 +42,7 @@ interface ActiveTurnState {
   turnId: string;
   abortController: AbortController;
   paused: boolean;
+  finished: boolean;
   pauseWaiters: Array<(instruction?: string) => void>;
 }
 
@@ -74,6 +80,11 @@ export class OpenmiAgentEngine {
   private emit(event: AgentEvent): void {
     this.sessionStore.appendEvent(event.sessionId, event);
     this.emitEvent(event);
+  }
+
+  private emitForTurn(turn: ActiveTurnState, event: AgentEvent): void {
+    if (turn.finished) return;
+    this.emit(event);
   }
 
   openWorkspace(workspacePath: string, permissionMode?: PermissionMode): WorkspaceInfo {
@@ -136,6 +147,7 @@ export class OpenmiAgentEngine {
       turnId,
       abortController,
       paused: false,
+      finished: false,
       pauseWaiters: [],
     };
     this.activeTurn = turnState;
@@ -156,10 +168,10 @@ export class OpenmiAgentEngine {
   }
 
   pauseTurn(sessionId: string): boolean {
-    if (!this.activeTurn || this.activeTurn.sessionId !== sessionId) return false;
+    if (!this.activeTurn || this.activeTurn.sessionId !== sessionId || this.activeTurn.finished) return false;
     if (this.activeTurn.paused) return true;
     this.activeTurn.paused = true;
-    this.emit({
+    this.emitForTurn(this.activeTurn, {
       type: 'turn/paused',
       sessionId,
       turnId: this.activeTurn.turnId,
@@ -169,10 +181,10 @@ export class OpenmiAgentEngine {
   }
 
   resumeTurn(sessionId: string, instruction?: string): boolean {
-    if (!this.activeTurn || this.activeTurn.sessionId !== sessionId) return false;
+    if (!this.activeTurn || this.activeTurn.sessionId !== sessionId || this.activeTurn.finished) return false;
     if (!this.activeTurn.paused) return false;
     this.activeTurn.paused = false;
-    this.emit({
+    this.emitForTurn(this.activeTurn, {
       type: 'turn/resumed',
       sessionId,
       turnId: this.activeTurn.turnId,
@@ -185,16 +197,24 @@ export class OpenmiAgentEngine {
     return true;
   }
 
-  cancelTurn(sessionId: string): boolean {
-    if (!this.activeTurn || this.activeTurn.sessionId !== sessionId) return false;
-    this.activeTurn.abortController.abort();
+  cancelTurn(sessionId?: string): boolean {
+    const turn = this.activeTurn;
+    if (!turn) return false;
+    if (sessionId && turn.sessionId !== sessionId) return false;
+
+    turn.paused = false;
+    turn.abortController.abort();
     // Release any paused waiters or pending approvals cleanly
-    const waiters = this.activeTurn.pauseWaiters.splice(0);
+    const waiters = turn.pauseWaiters.splice(0);
     for (const resolve of waiters) resolve(undefined);
     for (const [reqId, pending] of this.pendingApprovals.entries()) {
-      pending.resolve('reject');
-      this.pendingApprovals.delete(reqId);
+      if (pending.request.sessionId === turn.sessionId) {
+        pending.resolve('reject');
+        this.pendingApprovals.delete(reqId);
+      }
     }
+    // Complete immediately so the UI never hangs waiting on a slow network socket or child process cleanup
+    this.finishTurn(turn, 'cancelled');
     return true;
   }
 
@@ -261,7 +281,7 @@ export class OpenmiAgentEngine {
       `Workspace root: ${guard.root}`,
       `Current PathGuard permission mode: ${guard.permissionMode}`,
       `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch) to inspect and modify files directly inside the workspace.`,
-      `For run_command: set timeout_ms (2000-600000, default 30000) to match expected runtime. Use run_in_background=true for servers and watchers, then inspect with read_task_output or terminate with stop_task.`,
+      `For run_command: always choose timeout_ms (2000-600000, default 30000) to match expected runtime (e.g. 15000 for quick checks, 120000-300000 for installs/tests/builds, up to 600000 for large builds). Use run_in_background=true for servers and watchers, then inspect with read_task_output or terminate with stop_task.`,
       `Always read files before editing them. Keep edits minimal and accurate. Never attempt to access files outside the workspace root.`,
       `Format responses in clean GitHub-Flavored Markdown. Always include the language identifier on fenced code blocks (e.g. \`\`\`ts, \`\`\`bash, \`\`\`json) and use concise headings, bullet lists, and tables when presenting structured information.`,
       instructions,
@@ -270,19 +290,40 @@ export class OpenmiAgentEngine {
       .join('\n\n');
   }
 
-  private async resolveModelContextLimit(source: 'cloud' | 'byok', model: string): Promise<number> {
+  private async resolveModelContextLimit(
+    source: 'cloud' | 'byok',
+    model: string,
+    signal: AbortSignal
+  ): Promise<number> {
     const cached = this.modelContextCache.get(model);
     if (cached && cached > 0) return cached;
-    if (source === 'cloud') {
+    if (source === 'cloud' && !signal.aborted) {
       try {
-        const res = await this.cloudClient.getModels();
-        for (const m of res.models) {
-          if (m.contextWindow > 0) {
-            this.modelContextCache.set(m.id, m.contextWindow);
+        const res = await new Promise<Awaited<ReturnType<OpenmiCloudClient['getModels']>> | null>(
+          (resolve) => {
+            let settled = false;
+            const done = (val: Awaited<ReturnType<OpenmiCloudClient['getModels']>> | null) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              signal.removeEventListener('abort', onAbort);
+              resolve(val);
+            };
+            const onAbort = () => done(null);
+            const timer = setTimeout(() => done(null), 4_000);
+            signal.addEventListener('abort', onAbort, { once: true });
+            this.cloudClient.getModels().then(done, () => done(null));
           }
+        );
+        if (res) {
+          for (const m of res.models) {
+            if (m.contextWindow > 0) {
+              this.modelContextCache.set(m.id, m.contextWindow);
+            }
+          }
+          const matched = this.modelContextCache.get(model);
+          if (matched && matched > 0) return matched;
         }
-        const matched = this.modelContextCache.get(model);
-        if (matched && matched > 0) return matched;
       } catch {
         // Fall back to default context window
       }
@@ -325,26 +366,38 @@ export class OpenmiAgentEngine {
     };
     this.sessionTokens.set(turn.sessionId, tokenState);
 
-    const contextLimit = await this.resolveModelContextLimit(source, model);
+    const contextLimit = await this.resolveModelContextLimit(
+      source,
+      model,
+      turn.abortController.signal
+    );
+    if (turn.abortController.signal.aborted || turn.finished) {
+      this.finishTurn(turn, 'cancelled');
+      return;
+    }
 
     const summarizeOlder = async (older: LlmMessage[]): Promise<string | null> => {
-      if (turn.abortController.signal.aborted) return null;
+      if (turn.abortController.signal.aborted || turn.finished) return null;
       const transcript = formatWireForSummary(older);
       if (!transcript.trim()) return null;
-      const summaryRes = await streamLlmStep({
-        source,
-        model,
-        provider,
-        cloudClient: this.cloudClient,
-        messages: [{ role: 'user', content: buildSummaryPrompt(transcript) }],
-        includeTools: false,
-        callbacks: {
-          signal: turn.abortController.signal,
-          onThinkingDelta: () => {},
-          onTextDelta: () => {},
-        },
-      });
-      return summaryRes.text.trim() || null;
+      try {
+        const summaryRes = await streamLlmStep({
+          source,
+          model,
+          provider,
+          cloudClient: this.cloudClient,
+          messages: [{ role: 'user', content: buildSummaryPrompt(transcript) }],
+          includeTools: false,
+          callbacks: {
+            signal: turn.abortController.signal,
+            onThinkingDelta: () => {},
+            onTextDelta: () => {},
+          },
+        });
+        return summaryRes.text.trim() || null;
+      } catch {
+        return null;
+      }
     };
 
     let iteration = 0;
@@ -363,12 +416,12 @@ export class OpenmiAgentEngine {
         }
         iteration++;
 
-        if (turn.abortController.signal.aborted) {
+        if (turn.abortController.signal.aborted || turn.finished) {
           this.finishTurn(turn, 'cancelled');
           return;
         }
         await this.waitIfPaused(turn, history);
-        if (turn.abortController.signal.aborted) {
+        if (turn.abortController.signal.aborted || turn.finished) {
           this.finishTurn(turn, 'cancelled');
           return;
         }
@@ -408,10 +461,19 @@ export class OpenmiAgentEngine {
             extraTools: this.mcpManager.getToolDefinitions(),
             callbacks: {
               signal: turn.abortController.signal,
+              onStatus: (message) => {
+                this.emitForTurn(turn, {
+                  type: 'turn/status',
+                  sessionId: turn.sessionId,
+                  turnId: turn.turnId,
+                  message,
+                });
+              },
               onThinkingDelta: (chunk) => {
+                if (turn.finished) return;
                 if (!thoughtItemId) {
                   thoughtItemId = `item_thought_${Date.now()}_${iteration}`;
-                  this.emit({
+                  this.emitForTurn(turn, {
                     type: 'item/started',
                     sessionId: turn.sessionId,
                     turnId: turn.turnId,
@@ -421,7 +483,7 @@ export class OpenmiAgentEngine {
                     timestamp: new Date().toISOString(),
                   });
                 }
-                this.emit({
+                this.emitForTurn(turn, {
                   type: 'item/delta',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
@@ -430,8 +492,9 @@ export class OpenmiAgentEngine {
                 });
               },
               onTextDelta: (chunk) => {
+                if (turn.finished) return;
                 if (thoughtItemId) {
-                  this.emit({
+                  this.emitForTurn(turn, {
                     type: 'item/completed',
                     sessionId: turn.sessionId,
                     turnId: turn.turnId,
@@ -442,7 +505,7 @@ export class OpenmiAgentEngine {
                 }
                 if (!assistantItemId) {
                   assistantItemId = `item_msg_${Date.now()}_${iteration}`;
-                  this.emit({
+                  this.emitForTurn(turn, {
                     type: 'item/started',
                     sessionId: turn.sessionId,
                     turnId: turn.turnId,
@@ -452,7 +515,7 @@ export class OpenmiAgentEngine {
                     timestamp: new Date().toISOString(),
                   });
                 }
-                this.emit({
+                this.emitForTurn(turn, {
                   type: 'item/delta',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
@@ -463,7 +526,7 @@ export class OpenmiAgentEngine {
             },
           });
         } catch (err) {
-          if (turn.abortController.signal.aborted) {
+          if (turn.abortController.signal.aborted || turn.finished) {
             this.finishTurn(turn, 'cancelled');
             return;
           }
@@ -495,7 +558,7 @@ export class OpenmiAgentEngine {
           throw err;
         } finally {
           if (thoughtItemId) {
-            this.emit({
+            this.emitForTurn(turn, {
               type: 'item/completed',
               sessionId: turn.sessionId,
               turnId: turn.turnId,
@@ -505,7 +568,7 @@ export class OpenmiAgentEngine {
             thoughtItemId = null;
           }
           if (assistantItemId) {
-            this.emit({
+            this.emitForTurn(turn, {
               type: 'item/completed',
               sessionId: turn.sessionId,
               turnId: turn.turnId,
@@ -558,6 +621,12 @@ export class OpenmiAgentEngine {
               : isIncompleteToolCall
                 ? 'Your previous tool call was incomplete or cut off before its arguments finished streaming. Retry the tool call (split large writes into smaller edits if needed) and continue.'
                 : 'Your previous response was interrupted mid-stream by a slow provider timeout. Continue right where you left off and complete the remaining steps.';
+            this.emitForTurn(turn, {
+              type: 'turn/status',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              message: `Response interrupted — continuing automatically (${continuations}/${MAX_CONTINUATIONS})…`,
+            });
             history.push({ role: 'user', content: continuePrompt });
             continue;
           }
@@ -568,6 +637,12 @@ export class OpenmiAgentEngine {
             emptyRetries < MAX_EMPTY_RETRIES
           ) {
             emptyRetries++;
+            this.emitForTurn(turn, {
+              type: 'turn/status',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              message: `Empty provider response — retrying (${emptyRetries}/${MAX_EMPTY_RETRIES})…`,
+            });
             history.push({
               role: 'user',
               content:
@@ -597,12 +672,12 @@ export class OpenmiAgentEngine {
 
         // Execute each requested tool call sequentially
         for (const tc of stepResult.toolCalls) {
-          if (turn.abortController.signal.aborted) {
+          if (turn.abortController.signal.aborted || turn.finished) {
             this.finishTurn(turn, 'cancelled');
             return;
           }
           await this.waitIfPaused(turn, history);
-          if (turn.abortController.signal.aborted) {
+          if (turn.abortController.signal.aborted || turn.finished) {
             this.finishTurn(turn, 'cancelled');
             return;
           }
@@ -611,8 +686,12 @@ export class OpenmiAgentEngine {
           const target = String(
             tc.arguments.path ?? tc.arguments.command ?? tc.arguments.query ?? tc.arguments.url ?? tc.name
           );
+          const timeoutMs =
+            tc.name === 'run_command' && !tc.arguments.run_in_background
+              ? parseRequestedCommandTimeoutMs(tc.arguments, false)
+              : undefined;
 
-          this.emit({
+          this.emitForTurn(turn, {
             type: 'item/started',
             sessionId: turn.sessionId,
             turnId: turn.turnId,
@@ -620,6 +699,7 @@ export class OpenmiAgentEngine {
             itemType: mapToolToActionType(tc.name),
             target,
             label: tc.name,
+            timeoutMs,
             timestamp: new Date().toISOString(),
           });
 
@@ -629,6 +709,9 @@ export class OpenmiAgentEngine {
             reason: string;
             diff?: string;
           }) => {
+            if (turn.abortController.signal.aborted || turn.finished) {
+              return Promise.resolve<'approve' | 'reject'>('reject');
+            }
             const requestId = `apr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
             const approvalEvent: ApprovalRequestEvent = {
               type: 'approval/request',
@@ -639,7 +722,7 @@ export class OpenmiAgentEngine {
               reason: req.reason,
               diff: req.diff,
             };
-            this.emit(approvalEvent);
+            this.emitForTurn(turn, approvalEvent);
             return new Promise<'approve' | 'reject'>((resolve) => {
               this.pendingApprovals.set(requestId, { request: approvalEvent, resolve });
             });
@@ -680,7 +763,7 @@ export class OpenmiAgentEngine {
                   turn.abortController.signal
                 );
                 if (toolRes.output) {
-                  this.emit({
+                  this.emitForTurn(turn, {
                     type: 'item/delta',
                     sessionId: turn.sessionId,
                     turnId: turn.turnId,
@@ -699,7 +782,7 @@ export class OpenmiAgentEngine {
               checkpoints: this.checkpoints,
               signal: turn.abortController.signal,
               onDelta: (chunk) => {
-                this.emit({
+                this.emitForTurn(turn, {
                   type: 'item/delta',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
@@ -708,7 +791,7 @@ export class OpenmiAgentEngine {
                 });
               },
               onDiffProposed: (payload) => {
-                this.emit({
+                this.emitForTurn(turn, {
                   type: 'diff/proposed',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
@@ -717,7 +800,7 @@ export class OpenmiAgentEngine {
                 });
               },
               onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
-                this.emit({
+                this.emitForTurn(turn, {
                   type: 'checkpoint/saved',
                   sessionId: turn.sessionId,
                   checkpointId,
@@ -730,7 +813,7 @@ export class OpenmiAgentEngine {
             });
           }
 
-          this.emit({
+          this.emitForTurn(turn, {
             type: 'item/completed',
             sessionId: turn.sessionId,
             turnId: turn.turnId,
@@ -739,6 +822,11 @@ export class OpenmiAgentEngine {
             summary: toolRes.summary,
             output: toolRes.output.slice(0, 4000),
           });
+
+          if (turn.abortController.signal.aborted || turn.finished) {
+            this.finishTurn(turn, 'cancelled');
+            return;
+          }
 
           history.push({
             role: 'tool',
@@ -772,7 +860,7 @@ export class OpenmiAgentEngine {
         }
       }
     } catch (err) {
-      if (turn.abortController.signal.aborted) {
+      if (turn.abortController.signal.aborted || turn.finished) {
         this.finishTurn(turn, 'cancelled');
         return;
       }
@@ -782,6 +870,8 @@ export class OpenmiAgentEngine {
   }
 
   private finishTurn(turn: ActiveTurnState, status: 'success' | 'cancelled' | 'error', error?: string): void {
+    if (turn.finished) return;
+    turn.finished = true;
     if (this.activeTurn?.turnId === turn.turnId) {
       this.activeTurn = null;
     }

@@ -84,6 +84,19 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
   const [expanded, setExpanded] = useState(
     item.itemType === 'command' || item.itemType === 'file_edit' || item.itemType === 'file_delete'
   );
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (item.status !== 'running' || item.itemType !== 'command') return;
+    const startedMs = Date.parse(item.timestamp);
+    const updateElapsed = () => {
+      const base = Number.isFinite(startedMs) ? startedMs : Date.now();
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    };
+    updateElapsed();
+    const id = setInterval(updateElapsed, 1000);
+    return () => clearInterval(id);
+  }, [item.itemId, item.itemType, item.status, item.timestamp]);
 
   if (item.itemType === 'assistant') {
     if (item.status !== 'running' && !item.content.trim()) {
@@ -170,9 +183,16 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
     mcp_tool: <Wrench className="w-3.5 h-3.5 text-purple-300 shrink-0" />,
   };
 
+  const timeoutSec = item.timeoutMs && item.timeoutMs > 0 ? Math.round(item.timeoutMs / 1000) : null;
+  const nearTimeout = Boolean(timeoutSec && elapsedSec >= Math.floor((timeoutSec * 3) / 4));
+
   const statusBadge =
     item.status === 'running' ? (
-      <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400 shrink-0" />
+      <Loader2
+        className={`w-3.5 h-3.5 animate-spin shrink-0 ${
+          nearTimeout ? 'text-amber-400' : 'text-pink-400'
+        }`}
+      />
     ) : item.status === 'done' ? (
       <motion.span initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={SPRING_SNAPPY}>
         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -213,6 +233,16 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {item.status === 'running' && item.itemType === 'command' && (
+              <span
+                className={`font-mono-code text-[11px] ${
+                  nearTimeout ? 'text-amber-300' : 'text-zinc-400'
+                }`}
+                title={timeoutSec ? `AI timeout: ${timeoutSec}s` : undefined}
+              >
+                {timeoutSec ? `${elapsedSec}s/${timeoutSec}s` : `${elapsedSec}s`}
+              </span>
+            )}
             {item.summary && <span className="text-[11px] text-zinc-500 hidden sm:inline">{item.summary}</span>}
             {statusBadge}
           </div>
@@ -431,16 +461,29 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
                 <ItemCard key={item.itemId} item={item} />
               ))}
 
-              {turn.status === 'running' && turn.items.length === 0 && (
+              {turn.status === 'running' && turn.statusMessage ? (
                 <motion.div
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={SPRING_SMOOTH}
-                  className="flex items-center gap-2 py-2 text-xs text-zinc-400"
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200"
                 >
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400 shrink-0" />
-                  <span>Openmi is thinking…</span>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                  <span>{turn.statusMessage}</span>
                 </motion.div>
+              ) : (
+                turn.status === 'running' &&
+                turn.items.length === 0 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={SPRING_SMOOTH}
+                    className="flex items-center gap-2 py-2 text-xs text-zinc-400"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400 shrink-0" />
+                    <span>Openmi is thinking…</span>
+                  </motion.div>
+                )
               )}
             </div>
 
@@ -462,6 +505,13 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
                 </motion.div>
               )}
             </AnimatePresence>
+
+            {turn.status === 'cancelled' && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] text-[11px] text-zinc-400">
+                <XCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span>Stopped by user</span>
+              </div>
+            )}
 
             {turn.status === 'error' && turn.error && (
               <motion.div

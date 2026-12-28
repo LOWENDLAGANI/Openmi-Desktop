@@ -49,13 +49,15 @@ export interface StreamTurnResult {
 export interface StreamCallbacks {
   onThinkingDelta: (chunk: string) => void;
   onTextDelta: (chunk: string) => void;
+  onStatus?: (message: string | null) => void;
   signal: AbortSignal;
 }
 
-const MAX_QUEUE_HANDOFFS = 24;
-const MAX_RATE_LIMIT_RETRIES = 4;
-const MAX_TRANSIENT_RETRIES = 3;
+const MAX_QUEUE_HANDOFFS = 40;
+const MAX_RATE_LIMIT_RETRIES = 10;
+const MAX_TRANSIENT_RETRIES = 10;
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+const DEFAULT_FETCH_HEADERS_TIMEOUT_MS = 90_000;
 const DEFAULT_RETRY_DELAY_UNIT_MS = 1_000;
 
 const TRANSIENT_429_CODES = new Set([
@@ -66,24 +68,133 @@ const TRANSIENT_429_CODES = new Set([
   'rate_limited_ip',
   'global_rate_limited',
   'queue_full',
+  'rate_limited',
+  'too_many_requests',
+  'overloaded',
+]);
+
+const NON_RETRYABLE_429_CODES = new Set([
+  'insufficient_credits',
+  'daily_limit_exceeded',
+  'quota_exceeded',
+  'plan_limit',
+  'free_pool_exhausted',
+  'payment_required',
+  'account_suspended',
+  'billing_limit_reached',
 ]);
 
 const TRANSIENT_SSE_CODES = new Set([
+  '408',
+  '429',
+  '500',
   '502',
   '503',
   '504',
+  '520',
+  '521',
+  '522',
+  '523',
+  '524',
+  '529',
   'upstream_error',
   'upstream_timeout',
   'upstream_unreachable',
   'stream_truncated',
   'stream_error',
   'overloaded',
+  'rate_limited',
 ]);
 
 class StreamIdleTimeoutError extends Error {
   constructor(timeoutMs: number) {
     super(`Stream stalled with no data for ${Math.round(timeoutMs / 1000)}s.`);
     this.name = 'StreamIdleTimeoutError';
+  }
+}
+
+function isRetryable429(code: string, message: string): boolean {
+  const normCode = code.trim().toLowerCase();
+  if (TRANSIENT_429_CODES.has(normCode)) return true;
+  if (NON_RETRYABLE_429_CODES.has(normCode)) return false;
+  const lower = message.toLowerCase();
+  if (
+    lower.includes('insufficient credit') ||
+    lower.includes('out of credit') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('daily limit') ||
+    lower.includes('free pool') ||
+    lower.includes('top up') ||
+    lower.includes('billing')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isLikelyContextLengthMessage(message: string, code: string): boolean {
+  const combined = `${code} ${message}`.toLowerCase();
+  return (
+    combined.includes('context_length') ||
+    combined.includes('maximum context') ||
+    combined.includes('too many tokens') ||
+    combined.includes('prompt is too long')
+  );
+}
+
+function isRetryableHttpStatus(status: number, code = '', message = ''): boolean {
+  if (status === 429) return isRetryable429(code, message);
+  if (status === 408 || (status >= 502 && status <= 504) || (status >= 520 && status <= 529)) {
+    return true;
+  }
+  if (status === 500) {
+    return !isLikelyContextLengthMessage(message, code);
+  }
+  return false;
+}
+
+function computeRetryWaitSecs(attempt: number, retryAfterSec: number | null, maxWaitSec = 15): number {
+  if (retryAfterSec != null && Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+    return Math.min(maxWaitSec, Math.max(1, Math.ceil(retryAfterSec)));
+  }
+  const exp = Math.round(2 * Math.pow(1.35, Math.max(0, attempt - 1)));
+  return Math.min(maxWaitSec, Math.max(1, exp));
+}
+
+async function fetchWithHeadersTimeout(
+  url: string,
+  init: RequestInit,
+  headersTimeoutMs: number,
+  outerSignal: AbortSignal
+): Promise<Response> {
+  if (outerSignal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  if (headersTimeoutMs <= 0) {
+    return fetch(url, { ...init, signal: outerSignal });
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onOuterAbort = () => controller.abort();
+  outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, headersTimeoutMs);
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut && !outerSignal.aborted) {
+      throw new StreamIdleTimeoutError(headersTimeoutMs);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    outerSignal.removeEventListener('abort', onOuterAbort);
   }
 }
 
@@ -100,6 +211,11 @@ export function isTransientSseError(code: string, message: string): boolean {
     lower.includes('temporarily unavailable') ||
     lower.includes('overloaded') ||
     lower.includes('bad gateway') ||
+    lower.includes('service unavailable') ||
+    lower.includes('gateway timeout') ||
+    lower.includes('connection reset') ||
+    lower.includes('socket hang up') ||
+    lower.includes('try again') ||
     lower.includes('retry your request')
   );
 }
@@ -180,12 +296,16 @@ export async function streamLlmStep(options: {
   callbacks: StreamCallbacks;
   cloudBaseUrl?: string;
   streamIdleTimeoutMs?: number;
+  fetchHeadersTimeoutMs?: number;
   retryDelayUnitMs?: number;
+  maxTransientRetries?: number;
 }): Promise<StreamTurnResult> {
   const allTools: ToolDefinition[] =
     options.includeTools === false ? [] : [...AGENT_TOOLS, ...(options.extraTools ?? [])];
   const idleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+  const headersTimeoutMs = options.fetchHeadersTimeoutMs ?? DEFAULT_FETCH_HEADERS_TIMEOUT_MS;
   const retryDelayUnitMs = options.retryDelayUnitMs ?? DEFAULT_RETRY_DELAY_UNIT_MS;
+  const maxTransientRetries = options.maxTransientRetries ?? MAX_TRANSIENT_RETRIES;
 
   if (options.source === 'cloud') {
     return streamOpenmiCloud(
@@ -197,7 +317,9 @@ export async function streamLlmStep(options: {
       {
         baseUrl: options.cloudBaseUrl ?? OPENMI_SUPABASE_URL,
         idleTimeoutMs,
+        headersTimeoutMs,
         retryDelayUnitMs,
+        maxTransientRetries,
       }
     );
   }
@@ -216,12 +338,16 @@ export async function streamLlmStep(options: {
   if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
     return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks, {
       idleTimeoutMs,
+      headersTimeoutMs,
       retryDelayUnitMs,
+      maxTransientRetries,
     });
   }
   return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks, {
     idleTimeoutMs,
+    headersTimeoutMs,
     retryDelayUnitMs,
+    maxTransientRetries,
   });
 }
 
@@ -236,7 +362,13 @@ async function streamOpenmiCloud(
   messages: LlmMessage[],
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
-  opts: { baseUrl: string; idleTimeoutMs: number; retryDelayUnitMs: number }
+  opts: {
+    baseUrl: string;
+    idleTimeoutMs: number;
+    headersTimeoutMs: number;
+    retryDelayUnitMs: number;
+    maxTransientRetries: number;
+  }
 ): Promise<StreamTurnResult> {
   let queueTicket: string | undefined;
   let handoffCount = 0;
@@ -274,26 +406,32 @@ async function streamOpenmiCloud(
 
     const thinkParser = new ThinkTagStreamParser(
       (chunk) => {
+        callbacks.onStatus?.(null);
         thinking += chunk;
         callbacks.onThinkingDelta(chunk);
       },
       (chunk) => {
+        callbacks.onStatus?.(null);
         text += chunk;
         callbacks.onTextDelta(chunk);
       }
     );
 
     try {
-      const res = await fetch(`${opts.baseUrl.replace(/\/+$/, '')}/functions/v1/chat`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model,
-          messages,
-          ...(tools.length > 0 ? { tools } : {}),
-        }),
-        signal: callbacks.signal,
-      });
+      const res = await fetchWithHeadersTimeout(
+        `${opts.baseUrl.replace(/\/+$/, '')}/functions/v1/chat`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model,
+            messages,
+            ...(tools.length > 0 ? { tools } : {}),
+          }),
+        },
+        opts.headersTimeoutMs,
+        callbacks.signal
+      );
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -312,18 +450,23 @@ async function streamOpenmiCloud(
           errText.slice(0, 300) ||
           `HTTP ${res.status}`;
 
-        if (res.status === 429 && TRANSIENT_429_CODES.has(code) && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
+        if (res.status === 429 && isRetryable429(code, msg) && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
           rateLimitAttempt++;
           const maxWait = code === 'rate_limited_tpm' ? 65 : 20;
-          const rawWait = parseRetryAfterSec(res, errJson) ?? 3 * rateLimitAttempt;
-          const waitSecs = Math.min(maxWait, Math.max(1, rawWait));
+          const waitSecs = computeRetryWaitSecs(rateLimitAttempt, parseRetryAfterSec(res, errJson), maxWait);
+          callbacks.onStatus?.(
+            `Provider busy (HTTP 429) — retrying (${rateLimitAttempt}/${MAX_RATE_LIMIT_RETRIES}) in ${waitSecs}s…`
+          );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
         }
 
-        if (res.status >= 502 && res.status <= 504 && transientAttempt < MAX_TRANSIENT_RETRIES) {
+        if (isRetryableHttpStatus(res.status, code, msg) && transientAttempt < opts.maxTransientRetries) {
           transientAttempt++;
-          const waitSecs = Math.min(8, 2 * transientAttempt);
+          const waitSecs = computeRetryWaitSecs(transientAttempt, parseRetryAfterSec(res, errJson), 15);
+          callbacks.onStatus?.(
+            `Provider slow or unavailable (HTTP ${res.status}) — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
         }
@@ -350,11 +493,13 @@ async function streamOpenmiCloud(
 
         const type = String(ev.type ?? '');
         if (type === 'thinking_delta' && typeof ev.text === 'string') {
+          callbacks.onStatus?.(null);
           thinking += ev.text;
           callbacks.onThinkingDelta(ev.text);
         } else if (type === 'text_delta' && typeof ev.text === 'string') {
           thinkParser.push(ev.text);
         } else if (type === 'tool_call') {
+          callbacks.onStatus?.(null);
           const rawId = String(ev.call_id ?? ev.id ?? `call_${Date.now()}_${toolCalls.length}`);
           const id = deduplicateToolCallId(rawId, seenCallIds, toolCalls.length);
           const name = String(ev.tool_name ?? ev.name ?? '').trim();
@@ -370,6 +515,7 @@ async function streamOpenmiCloud(
           if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
             queueTicket = ev.ticket_id.trim();
           }
+          callbacks.onStatus?.('Queued on Openmi Cloud — waiting for provider slot…');
         } else if (type === 'queue_handoff') {
           if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
             queueTicket = ev.ticket_id.trim();
@@ -408,7 +554,7 @@ async function streamOpenmiCloud(
               finishReason = 'interrupted';
               return 'stop';
             }
-            if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+            if (transientAttempt < opts.maxTransientRetries) {
               transientSseRetry = true;
               return 'stop';
             }
@@ -426,6 +572,7 @@ async function streamOpenmiCloud(
       if (err instanceof LlmApiError) throw err;
 
       if (toolCalls.length > 0) {
+        callbacks.onStatus?.(null);
         return {
           text,
           thinking,
@@ -437,6 +584,7 @@ async function streamOpenmiCloud(
         };
       }
       if (text.length > 0 || thinking.length > 0) {
+        callbacks.onStatus?.(null);
         return {
           text,
           thinking,
@@ -447,9 +595,13 @@ async function streamOpenmiCloud(
           completionTokens,
         };
       }
-      if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+      if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = Math.min(8, 2 * transientAttempt);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        const reason = err instanceof StreamIdleTimeoutError ? 'slow response timeout' : 'connection dropped';
+        callbacks.onStatus?.(
+          `Provider ${reason} — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       }
@@ -467,13 +619,19 @@ async function streamOpenmiCloud(
         );
       }
       handoffCount++;
+      callbacks.onStatus?.(
+        `Waiting in Openmi Cloud queue (${handoffCount}/${MAX_QUEUE_HANDOFFS}) — retrying in ${handoffRetrySec}s…`
+      );
       await sleepAbortable(handoffRetrySec * opts.retryDelayUnitMs, callbacks.signal);
       continue;
     }
 
     if (transientSseRetry) {
       transientAttempt++;
-      const waitSecs = Math.min(8, 2 * transientAttempt);
+      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+      callbacks.onStatus?.(
+        `Provider stream interrupted — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+      );
       await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
       continue;
     }
@@ -483,9 +641,12 @@ async function streamOpenmiCloud(
         finishReason = 'tool_calls';
       } else if (text.length > 0 || thinking.length > 0) {
         finishReason = 'interrupted';
-      } else if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+      } else if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = Math.min(8, 2 * transientAttempt);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        callbacks.onStatus?.(
+          `Provider closed stream early — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       } else {
@@ -497,6 +658,7 @@ async function streamOpenmiCloud(
       }
     }
 
+    callbacks.onStatus?.(null);
     return {
       text,
       thinking,
@@ -517,7 +679,12 @@ async function streamOpenAiCompatible(
   messages: LlmMessage[],
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
-  opts: { idleTimeoutMs: number; retryDelayUnitMs: number }
+  opts: {
+    idleTimeoutMs: number;
+    headersTimeoutMs: number;
+    retryDelayUnitMs: number;
+    maxTransientRetries: number;
+  }
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const headers: Record<string, string> = {
@@ -544,10 +711,12 @@ async function streamOpenAiCompatible(
 
     const thinkParser = new ThinkTagStreamParser(
       (chunk) => {
+        callbacks.onStatus?.(null);
         thinking += chunk;
         callbacks.onThinkingDelta(chunk);
       },
       (chunk) => {
+        callbacks.onStatus?.(null);
         text += chunk;
         callbacks.onTextDelta(chunk);
       }
@@ -577,29 +746,34 @@ async function streamOpenAiCompatible(
     };
 
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model,
-          messages,
-          ...(tools.length > 0 ? { tools } : {}),
-          stream: true,
-        }),
-        signal: callbacks.signal,
-      });
+      const res = await fetchWithHeadersTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model,
+            messages,
+            ...(tools.length > 0 ? { tools } : {}),
+            stream: true,
+          }),
+        },
+        opts.headersTimeoutMs,
+        callbacks.signal
+      );
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         const errJson = parseJsonSafe(errText);
+        const errCode = extractErrorCode(errText) ?? `http_${res.status}`;
         if (
-          (res.status === 429 || (res.status >= 502 && res.status <= 504)) &&
-          transientAttempt < MAX_TRANSIENT_RETRIES
+          isRetryableHttpStatus(res.status, errCode, errText) &&
+          transientAttempt < opts.maxTransientRetries
         ) {
           transientAttempt++;
-          const waitSecs = Math.min(
-            20,
-            Math.max(1, parseRetryAfterSec(res, errJson) ?? 2 * transientAttempt)
+          const waitSecs = computeRetryWaitSecs(transientAttempt, parseRetryAfterSec(res, errJson), 20);
+          callbacks.onStatus?.(
+            `${provider.name} slow or busy (HTTP ${res.status}) — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
           );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
@@ -644,6 +818,7 @@ async function streamOpenAiCompatible(
               ? delta.reasoning
               : null;
         if (reasoningChunk) {
+          callbacks.onStatus?.(null);
           thinking += reasoningChunk;
           callbacks.onThinkingDelta(reasoningChunk);
         }
@@ -652,6 +827,7 @@ async function streamOpenAiCompatible(
         }
 
         if (Array.isArray(delta.tool_calls)) {
+          callbacks.onStatus?.(null);
           for (const tc of delta.tool_calls as Array<Record<string, unknown>>) {
             const idx = Number(tc.index ?? 0);
             const existing = pendingCalls.get(idx) ?? {
@@ -674,6 +850,7 @@ async function streamOpenAiCompatible(
 
       const { calls } = finalizeToolCalls(true);
       if (calls.length > 0) {
+        callbacks.onStatus?.(null);
         return {
           text,
           thinking,
@@ -685,6 +862,7 @@ async function streamOpenAiCompatible(
         };
       }
       if (text.length > 0 || thinking.length > 0 || pendingCalls.size > 0) {
+        callbacks.onStatus?.(null);
         return {
           text,
           thinking,
@@ -695,9 +873,13 @@ async function streamOpenAiCompatible(
           completionTokens,
         };
       }
-      if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+      if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = Math.min(8, 2 * transientAttempt);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        const reason = err instanceof StreamIdleTimeoutError ? 'slow response timeout' : 'connection dropped';
+        callbacks.onStatus?.(
+          `${provider.name} ${reason} — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       }
@@ -714,9 +896,12 @@ async function streamOpenAiCompatible(
         finishReason = 'tool_calls';
       } else if (text.length > 0 || thinking.length > 0 || hadCorrupt) {
         finishReason = 'interrupted';
-      } else if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+      } else if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = Math.min(8, 2 * transientAttempt);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        callbacks.onStatus?.(
+          `${provider.name} closed stream early — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       } else {
@@ -730,6 +915,7 @@ async function streamOpenAiCompatible(
       finishReason = 'interrupted';
     }
 
+    callbacks.onStatus?.(null);
     return {
       text,
       thinking,
@@ -802,7 +988,12 @@ async function streamAnthropic(
   messages: LlmMessage[],
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
-  opts: { idleTimeoutMs: number; retryDelayUnitMs: number }
+  opts: {
+    idleTimeoutMs: number;
+    headersTimeoutMs: number;
+    retryDelayUnitMs: number;
+    maxTransientRetries: number;
+  }
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/messages`;
   const systemMsg = messages
@@ -850,35 +1041,40 @@ async function streamAnthropic(
     };
 
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': provider.apiKey.trim(),
-          'anthropic-version': '2023-06-01',
+      const res = await fetchWithHeadersTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': provider.apiKey.trim(),
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 8192,
+            system: systemMsg || undefined,
+            messages: anthropicMessages,
+            ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
+            stream: true,
+          }),
         },
-        body: JSON.stringify({
-          model,
-          max_tokens: 8192,
-          system: systemMsg || undefined,
-          messages: anthropicMessages,
-          ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
-          stream: true,
-        }),
-        signal: callbacks.signal,
-      });
+        opts.headersTimeoutMs,
+        callbacks.signal
+      );
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         const errJson = parseJsonSafe(errText);
+        const errCode = extractErrorCode(errText) ?? `http_${res.status}`;
         if (
-          (res.status === 429 || res.status === 529 || (res.status >= 502 && res.status <= 504)) &&
-          transientAttempt < MAX_TRANSIENT_RETRIES
+          isRetryableHttpStatus(res.status, errCode, errText) &&
+          transientAttempt < opts.maxTransientRetries
         ) {
           transientAttempt++;
-          const waitSecs = Math.min(
-            20,
-            Math.max(1, parseRetryAfterSec(res, errJson) ?? 2 * transientAttempt)
+          const waitSecs = computeRetryWaitSecs(transientAttempt, parseRetryAfterSec(res, errJson), 20);
+          callbacks.onStatus?.(
+            `Anthropic slow or busy (HTTP ${res.status}) — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
           );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
@@ -918,6 +1114,7 @@ async function streamAnthropic(
           sawDone = true;
           return 'stop';
         } else if (type === 'content_block_start') {
+          callbacks.onStatus?.(null);
           const idx = Number(parsed.index ?? 0);
           const cb = (parsed.content_block ?? {}) as Record<string, unknown>;
           blocks.set(idx, {
@@ -931,9 +1128,11 @@ async function streamAnthropic(
           const delta = (parsed.delta ?? {}) as Record<string, unknown>;
           const dt = String(delta.type ?? '');
           if (dt === 'thinking_delta' && typeof delta.thinking === 'string') {
+            callbacks.onStatus?.(null);
             thinking += delta.thinking;
             callbacks.onThinkingDelta(delta.thinking);
           } else if (dt === 'text_delta' && typeof delta.text === 'string') {
+            callbacks.onStatus?.(null);
             text += delta.text;
             callbacks.onTextDelta(delta.text);
           } else if (dt === 'input_json_delta' && typeof delta.partial_json === 'string') {
@@ -948,6 +1147,7 @@ async function streamAnthropic(
 
       const { calls } = finalizeToolCalls(true);
       if (calls.length > 0) {
+        callbacks.onStatus?.(null);
         return {
           text,
           thinking,
@@ -959,6 +1159,7 @@ async function streamAnthropic(
         };
       }
       if (text.length > 0 || thinking.length > 0 || blocks.size > 0) {
+        callbacks.onStatus?.(null);
         return {
           text,
           thinking,
@@ -969,9 +1170,13 @@ async function streamAnthropic(
           completionTokens,
         };
       }
-      if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+      if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = Math.min(8, 2 * transientAttempt);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        const reason = err instanceof StreamIdleTimeoutError ? 'slow response timeout' : 'connection dropped';
+        callbacks.onStatus?.(
+          `Anthropic ${reason} — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       }
@@ -986,9 +1191,12 @@ async function streamAnthropic(
         finishReason = 'tool_calls';
       } else if (text.length > 0 || thinking.length > 0 || hadCorrupt) {
         finishReason = 'interrupted';
-      } else if (transientAttempt < MAX_TRANSIENT_RETRIES) {
+      } else if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = Math.min(8, 2 * transientAttempt);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        callbacks.onStatus?.(
+          `Anthropic closed stream early — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       } else {
@@ -1002,6 +1210,7 @@ async function streamAnthropic(
       finishReason = 'interrupted';
     }
 
+    callbacks.onStatus?.(null);
     return {
       text,
       thinking,

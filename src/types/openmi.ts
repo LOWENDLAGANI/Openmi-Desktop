@@ -70,6 +70,7 @@ export interface FeedItem {
   content: string;
   status: 'running' | 'done' | 'error' | 'rejected';
   summary?: string;
+  timeoutMs?: number;
   diff?: DiffProposal;
   timestamp: string;
 }
@@ -80,6 +81,7 @@ export interface FeedTurn {
   model: string;
   timestamp: string;
   status: 'running' | 'paused' | 'success' | 'cancelled' | 'error';
+  statusMessage?: string | null;
   error?: string;
   items: FeedItem[];
   checkpoints: Array<{

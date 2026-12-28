@@ -61,6 +61,7 @@ export type AgentEvent =
       itemType: ActionItemType;
       target?: string;
       label?: string;
+      timeoutMs?: number;
       timestamp: string;
     }
   | {
@@ -117,6 +118,12 @@ export type AgentEvent =
       sessionId: string;
       turnId: string;
       instruction?: string;
+    }
+  | {
+      type: 'turn/status';
+      sessionId: string;
+      turnId: string;
+      message: string | null;
     }
   | {
       type: 'turn/completed';

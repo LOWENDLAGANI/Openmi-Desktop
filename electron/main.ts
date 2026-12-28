@@ -195,8 +195,8 @@ function registerIpcHandlers(): void {
     return agentEngine.resumeTurn(params.sessionId, params.instruction);
   });
 
-  ipcMain.handle('turn/cancel', (_e, params: { sessionId: string }) => {
-    return agentEngine.cancelTurn(params.sessionId);
+  ipcMain.handle('turn/cancel', (_e, params?: { sessionId?: string }) => {
+    return agentEngine.cancelTurn(params?.sessionId);
   });
 
   ipcMain.handle('turn/active', () => {

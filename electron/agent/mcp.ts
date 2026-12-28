@@ -90,7 +90,7 @@ class McpStdioClient {
       await this.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'openmi-desktop', version: '1.6.3' },
+        clientInfo: { name: 'openmi-desktop', version: '1.6.4' },
       });
 
       this.notify('notifications/initialized', {});
@@ -149,7 +149,12 @@ class McpStdioClient {
     }
 
     try {
-      const res = (await this.request('tools/call', { name: toolName, arguments: args }, 60_000)) as {
+      const res = (await this.request(
+        'tools/call',
+        { name: toolName, arguments: args },
+        60_000,
+        signal
+      )) as {
         isError?: boolean;
         content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }>;
       };
@@ -193,20 +198,55 @@ class McpStdioClient {
     this.child.stdin.write(`${payload}\n`);
   }
 
-  private request(method: string, params: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
+  private request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = 15_000,
+    signal?: AbortSignal
+  ): Promise<unknown> {
     if (!this.child) {
       return Promise.reject(new Error('MCP child process not running'));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
     }
     const id = this.nextId++;
     const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params });
 
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
+        clearTimeout(entry.timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+
+      const cleanup = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        cleanup();
         reject(new Error(`MCP request "${method}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        resolve: (val) => {
+          cleanup();
+          resolve(val);
+        },
+        reject: (err) => {
+          cleanup();
+          reject(err);
+        },
+        timer,
+      });
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       this.child!.stdin.write(`${payload}\n`);
     });
   }

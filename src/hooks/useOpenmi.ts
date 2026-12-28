@@ -194,7 +194,7 @@ export function useOpenmi() {
   const [freePoolPct, setFreePoolPct] = useState<number | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
   const [versionGate, setVersionGate] = useState<VersionGateResult | null>(null);
-  const [appVersion, setAppVersion] = useState('1.6.3');
+  const [appVersion, setAppVersion] = useState('1.6.4');
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
   const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null);
 
@@ -603,8 +603,15 @@ export function useOpenmi() {
 
   const cancelRun = useCallback(async () => {
     const targetSessionId = activeTurnRef.current?.sessionId;
-    if (!targetSessionId) return;
-    await window.openmi.cancelTurn(targetSessionId);
+    const cancelled = await window.openmi.cancelTurn(targetSessionId);
+    if (!cancelled) {
+      const liveTurn = await window.openmi.getActiveTurn().catch(() => null);
+      if (liveTurn) {
+        await window.openmi.cancelTurn(liveTurn.sessionId);
+      } else {
+        setActiveTurn(null);
+      }
+    }
   }, []);
 
   const respondApproval = useCallback(

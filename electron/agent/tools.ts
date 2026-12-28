@@ -49,6 +49,31 @@ export function resolveCommandTimeoutMs(
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(base)));
 }
 
+/**
+ * Resolves AI-requested command timeout from tool arguments.
+ * Accepts `timeout_ms` (preferred), `timeout_sec`, or `timeout` (<= 600 treated as seconds, > 600 as ms).
+ */
+export function parseRequestedCommandTimeoutMs(
+  args: Record<string, unknown>,
+  runInBackground = false
+): number {
+  let requestedMs: number | null = null;
+  if (args.timeout_ms != null) {
+    requestedMs = Number(args.timeout_ms);
+  } else if (args.timeout_sec != null) {
+    requestedMs = Number(args.timeout_sec) * 1000;
+  } else if (args.timeout != null) {
+    const raw = Number(args.timeout);
+    if (Number.isFinite(raw) && raw > 0) {
+      requestedMs = raw <= 600 ? raw * 1000 : raw;
+    }
+  }
+  return resolveCommandTimeoutMs(
+    requestedMs,
+    runInBackground ? DEFAULT_BG_TIMEOUT_MS : DEFAULT_COMMAND_TIMEOUT_MS
+  );
+}
+
 export interface ToolDefinition {
   type: 'function';
   function: {
@@ -156,12 +181,16 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     function: {
       name: 'run_command',
       description:
-        'Execute a shell command in the workspace root directory. Supports timeout_ms (2000-600000, default 30000) and run_in_background=true for servers/watchers.',
+        'Execute a shell command in the workspace root directory. Choose timeout_ms (2000-600000, default 30000) to match expected runtime (e.g. 15000 for quick checks, 120000-300000 for installs/tests/builds, up to 600000 for large builds). Use run_in_background=true for servers/watchers.',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Command string to run' },
-          timeout_ms: { type: 'number', description: 'Optional timeout in milliseconds (2000-600000, default 30000)' },
+          timeout_ms: {
+            type: 'number',
+            description:
+              'Timeout in milliseconds chosen for this command (2000-600000, default 30000; set higher like 120000-600000 for builds/tests/installs)',
+          },
           timeout_sec: { type: 'number', description: 'Legacy timeout in seconds (prefer timeout_ms)' },
           run_in_background: {
             type: 'boolean',
@@ -660,6 +689,91 @@ function pruneFinishedBackgroundTasks(): void {
   }
 }
 
+const EXIT_STDIO_DRAIN_GRACE_MS = 400;
+const KILL_FORCE_RESOLVE_GRACE_MS = 1_200;
+const ABORT_FORCE_RESOLVE_GRACE_MS = 400;
+
+/**
+ * Kills a spawned command and its entire descendant process tree.
+ * On Windows, `child.kill()` only terminates `powershell.exe` and leaves child build/node/java
+ * processes alive holding stdout/stderr pipes open; `taskkill /T /F` terminates the whole tree.
+ * On POSIX, commands are spawned in their own process group (`detached: true`) so `-pid` kills all descendants.
+ */
+export function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid || child.exitCode !== null || child.signalCode !== null) {
+    try {
+      child.kill();
+    } catch {
+      // Already exited
+    }
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {
+        try {
+          child.kill();
+        } catch {
+          // Ignore
+        }
+      });
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        // Ignore
+      }
+    }
+    return;
+  }
+
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // Ignore
+    }
+  }
+
+  const sigkillTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }, 600);
+  sigkillTimer.unref?.();
+}
+
+function destroyChildStdio(child: ChildProcess): void {
+  try {
+    child.stdout?.removeAllListeners('data');
+    child.stdout?.destroy();
+  } catch {
+    // Ignore
+  }
+  try {
+    child.stderr?.removeAllListeners('data');
+    child.stderr?.destroy();
+  } catch {
+    // Ignore
+  }
+}
+
 async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionContext) {
   const command = String(args.command ?? '').trim();
   if (!command) {
@@ -691,19 +805,19 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
     }
   }
 
+  if (ctx.signal.aborted) {
+    return {
+      ok: false,
+      output: 'Command cancelled by user.',
+      summary: 'Cancelled',
+    };
+  }
+
   const runInBackground = Boolean(args.run_in_background);
-  const requestedMs =
-    args.timeout_ms != null
-      ? Number(args.timeout_ms)
-      : args.timeout_sec != null
-        ? Number(args.timeout_sec) * 1000
-        : null;
-  const timeoutMs = resolveCommandTimeoutMs(
-    requestedMs,
-    runInBackground ? DEFAULT_BG_TIMEOUT_MS : DEFAULT_COMMAND_TIMEOUT_MS
-  );
-  const shell = process.platform === 'win32' ? 'powershell.exe' : '/bin/bash';
-  const shellArgs = process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-lc', command];
+  const timeoutMs = parseRequestedCommandTimeoutMs(args, runInBackground);
+  const isWin = process.platform === 'win32';
+  const shell = isWin ? 'powershell.exe' : '/bin/bash';
+  const shellArgs = isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command];
 
   if (runInBackground) {
     pruneFinishedBackgroundTasks();
@@ -711,8 +825,24 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
     const child = spawn(shell, shellArgs, {
       cwd: ctx.guard.root,
       env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: !isWin,
       windowsHide: true,
     });
+
+    let bgExitGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    const markBgFinished = (code: number | null) => {
+      if (!task.running) return;
+      task.running = false;
+      task.exitCode = task.timedOut ? EXIT_CODE_TIMEOUT : (code ?? -1);
+      task.finishedAt = Date.now();
+      clearTimeout(task.timer);
+      if (bgExitGraceTimer) {
+        clearTimeout(bgExitGraceTimer);
+        bgExitGraceTimer = null;
+      }
+      pruneFinishedBackgroundTasks();
+    };
 
     const task: BackgroundTask = {
       id: taskId,
@@ -729,7 +859,11 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
         if (task.running) {
           task.timedOut = true;
           task.exitCode = EXIT_CODE_TIMEOUT;
-          child.kill('SIGTERM');
+          killProcessTree(child);
+          bgExitGraceTimer = setTimeout(() => {
+            destroyChildStdio(child);
+            markBgFinished(EXIT_CODE_TIMEOUT);
+          }, KILL_FORCE_RESOLVE_GRACE_MS);
         }
       }, timeoutMs),
     };
@@ -744,19 +878,18 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
     child.stdout?.on('data', appendBg);
     child.stderr?.on('data', appendBg);
     child.on('error', (err) => {
-      task.running = false;
-      task.exitCode = -1;
-      task.finishedAt = Date.now();
-      clearTimeout(task.timer);
       task.buffer += `\n[Spawn error: ${err.message}]`;
-      pruneFinishedBackgroundTasks();
+      markBgFinished(-1);
+    });
+    child.on('exit', (code) => {
+      if (!task.running || bgExitGraceTimer) return;
+      bgExitGraceTimer = setTimeout(() => {
+        destroyChildStdio(child);
+        markBgFinished(code);
+      }, EXIT_STDIO_DRAIN_GRACE_MS);
     });
     child.on('close', (code) => {
-      task.running = false;
-      task.exitCode = task.timedOut ? EXIT_CODE_TIMEOUT : (code ?? -1);
-      task.finishedAt = Date.now();
-      clearTimeout(task.timer);
-      pruneFinishedBackgroundTasks();
+      markBgFinished(code);
     });
 
     const msg = `Started background command (timeout ${Math.round(timeoutMs / 1000)}s).\ntask_id: ${taskId}\nUse read_task_output with task_id="${taskId}" to inspect logs.`;
@@ -772,29 +905,92 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
     const child = spawn(shell, shellArgs, {
       cwd: ctx.guard.root,
       env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: !isWin,
       windowsHide: true,
     });
 
     let combined = '';
     let finished = false;
     let timedOut = false;
+    let aborted = false;
+    let exitCodeObserved: number | null = null;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
+    let forceFinishTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finalize = (code: number | null, spawnErr?: Error) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      if (forceFinishTimer) clearTimeout(forceFinishTimer);
+      ctx.signal.removeEventListener('abort', onAbort);
+
+      if (spawnErr) {
+        resolve({
+          ok: false,
+          output: `Command failed to spawn: ${spawnErr.message}`,
+          summary: `Spawn error`,
+        });
+        return;
+      }
+
+      const rawCode = code ?? exitCodeObserved ?? -1;
+      const effectiveCode = timedOut ? EXIT_CODE_TIMEOUT : rawCode;
+      const ok = !timedOut && !aborted && effectiveCode === 0;
+      const capped = capOutput(combined.trim(), MAX_OUTPUT_BYTES);
+
+      if (aborted) {
+        resolve({
+          ok: false,
+          output: capped ? `${capped}\n\n[Stopped by user]` : '(stopped by user)',
+          summary: 'Stopped',
+        });
+        return;
+      }
+
+      if (timedOut) {
+        const timeoutNote = `(timed out after ${Math.round(timeoutMs / 1000)}s, exit code ${EXIT_CODE_TIMEOUT})`;
+        resolve({
+          ok: false,
+          output: capped ? `${capped}\n\n${timeoutNote}` : timeoutNote,
+          summary: `Timed out (${Math.round(timeoutMs / 1000)}s)`,
+        });
+        return;
+      }
+
+      resolve({
+        ok,
+        output: capped || `(exited with code ${effectiveCode})`,
+        summary: `Exit code ${effectiveCode}`,
+      });
+    };
 
     const timer = setTimeout(() => {
-      if (!finished) {
-        timedOut = true;
-        child.kill('SIGTERM');
-        ctx.onDelta('\n[Timed out]');
-      }
+      if (finished) return;
+      timedOut = true;
+      ctx.onDelta(`\n[Timed out after ${Math.round(timeoutMs / 1000)}s]`);
+      killProcessTree(child);
+      forceFinishTimer = setTimeout(() => {
+        destroyChildStdio(child);
+        finalize(EXIT_CODE_TIMEOUT);
+      }, KILL_FORCE_RESOLVE_GRACE_MS);
     }, timeoutMs);
 
     const onAbort = () => {
-      if (!finished) {
-        child.kill('SIGTERM');
-      }
+      if (finished) return;
+      aborted = true;
+      ctx.onDelta('\n[Stopped by user]');
+      killProcessTree(child);
+      forceFinishTimer = setTimeout(() => {
+        destroyChildStdio(child);
+        finalize(-1);
+      }, ABORT_FORCE_RESOLVE_GRACE_MS);
     };
     ctx.signal.addEventListener('abort', onAbort, { once: true });
 
     const append = (chunk: Buffer) => {
+      if (finished) return;
       const text = chunk.toString('utf8');
       if (combined.length < MAX_BUFFER_CHARS) {
         const remaining = MAX_BUFFER_CHARS - combined.length;
@@ -803,34 +999,28 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
       ctx.onDelta(text);
     };
 
-    child.stdout.on('data', append);
-    child.stderr.on('data', append);
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
 
     child.on('error', (err) => {
+      finalize(-1, err);
+    });
+
+    // If a build fails/exits but a spawned daemon/grandchild keeps stdout/stderr handles open,
+    // `close` would never fire. Drain stdio briefly after `exit` and then finish cleanly.
+    child.on('exit', (code) => {
       if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      ctx.signal.removeEventListener('abort', onAbort);
-      resolve({
-        ok: false,
-        output: `Command failed to spawn: ${err.message}`,
-        summary: `Spawn error`,
-      });
+      exitCodeObserved = code ?? -1;
+      if (!exitDrainTimer) {
+        exitDrainTimer = setTimeout(() => {
+          destroyChildStdio(child);
+          finalize(exitCodeObserved);
+        }, EXIT_STDIO_DRAIN_GRACE_MS);
+      }
     });
 
     child.on('close', (code) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      ctx.signal.removeEventListener('abort', onAbort);
-      const effectiveCode = timedOut ? EXIT_CODE_TIMEOUT : (code ?? -1);
-      const ok = !timedOut && effectiveCode === 0;
-      const capped = capOutput(combined.trim(), MAX_OUTPUT_BYTES);
-      resolve({
-        ok,
-        output: capped || (timedOut ? `(timed out after ${Math.round(timeoutMs / 1000)}s, exit code ${EXIT_CODE_TIMEOUT})` : `(exited with code ${effectiveCode})`),
-        summary: timedOut ? `Timed out (${EXIT_CODE_TIMEOUT})` : `Exit code ${effectiveCode}`,
-      });
+      finalize(code);
     });
   });
 }
@@ -872,7 +1062,8 @@ function execStopTask(args: Record<string, unknown>) {
   }
   if (task.running) {
     clearTimeout(task.timer);
-    task.proc.kill('SIGTERM');
+    killProcessTree(task.proc);
+    destroyChildStdio(task.proc);
     task.running = false;
     task.finishedAt = Date.now();
   }

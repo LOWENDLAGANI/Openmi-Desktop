@@ -57,7 +57,7 @@ export interface OpenmiBridge {
   }) => Promise<{ turnId: string }>;
   pauseTurn: (sessionId: string) => Promise<boolean>;
   resumeTurn: (sessionId: string, instruction?: string) => Promise<boolean>;
-  cancelTurn: (sessionId: string) => Promise<boolean>;
+  cancelTurn: (sessionId?: string) => Promise<boolean>;
   getActiveTurn: () => Promise<{ sessionId: string; turnId: string; paused: boolean } | null>;
   respondApproval: (requestId: string, decision: 'approve' | 'reject') => Promise<boolean>;
   getPendingApprovals: () => Promise<ApprovalRequestEvent[]>;
