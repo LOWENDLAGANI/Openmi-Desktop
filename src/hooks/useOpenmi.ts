@@ -203,7 +203,7 @@ export function useOpenmi() {
   const [freePoolPct, setFreePoolPct] = useState<number | null>(null);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
   const [versionGate, setVersionGate] = useState<VersionGateResult | null>(null);
-  const [appVersion, setAppVersion] = useState('1.6.5');
+  const [appVersion, setAppVersion] = useState('1.6.6');
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
   const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null);
 
