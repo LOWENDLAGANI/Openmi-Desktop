@@ -140,6 +140,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
           path: { type: 'string', description: 'Relative path to the file' },
           old_text: { type: 'string', description: 'Exact existing text to replace' },
           new_text: { type: 'string', description: 'Replacement text' },
+          replace_all: { type: 'boolean', description: 'Replace all occurrences instead of only the first (optional)' },
         },
         required: ['path', 'old_text', 'new_text'],
       },
@@ -291,46 +292,163 @@ export function mapToolToActionType(toolName: string): ActionItemType {
   }
 }
 
+function resolveStringArg(args: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === 'string') return val;
+  }
+  return undefined;
+}
+
+function resolvePathArg(args: Record<string, unknown>): string {
+  const val = resolveStringArg(args, ['path', 'file_path', 'filePath', 'filename', 'file', 'dir', 'directory']);
+  return val ? val.trim() : '';
+}
+
+export interface ApplyFileEditResult {
+  matched: boolean;
+  afterText: string;
+  matchMode?: 'exact' | 'eol_normalized' | 'trailing_ws_normalized';
+  ambiguousMatches?: number;
+}
+
+/**
+ * Applies an edit_file replacement safely across LF and Windows CRLF files:
+ * 1. Exact substring match (preserving `$&`, `$1`, `$$` literally)
+ * 2. Line-ending normalized match (`\r\n` vs `\n`), preserving the file's original EOL style
+ * 3. Unique trailing-whitespace-tolerant line-block match, preserving the file's original EOL style
+ */
+export function applyFileEdit(
+  beforeText: string,
+  oldText: string,
+  newText: string,
+  replaceAll = false
+): ApplyFileEditResult {
+  if (!oldText) {
+    return { matched: false, afterText: beforeText };
+  }
+
+  // Tier 1: exact substring match
+  if (beforeText.includes(oldText)) {
+    const afterText = replaceAll
+      ? beforeText.split(oldText).join(newText)
+      : beforeText.replace(oldText, () => newText);
+    return { matched: true, afterText, matchMode: 'exact' };
+  }
+
+  // Tier 2: line-ending normalized match (fixes Windows CRLF files when LLM sends LF)
+  const fileEol = beforeText.includes('\r\n') ? '\r\n' : '\n';
+  const normBefore = beforeText.replace(/\r\n/g, '\n');
+  const normOld = oldText.replace(/\r\n/g, '\n');
+  const normNew = newText.replace(/\r\n/g, '\n');
+
+  if (normBefore.includes(normOld)) {
+    const replacedNorm = replaceAll
+      ? normBefore.split(normOld).join(normNew)
+      : normBefore.replace(normOld, () => normNew);
+    const afterText = fileEol === '\r\n' ? replacedNorm.replace(/\n/g, '\r\n') : replacedNorm;
+    return { matched: true, afterText, matchMode: 'eol_normalized' };
+  }
+
+  // Tier 3: trailing-whitespace-tolerant line-block match (only when unambiguous or replaceAll)
+  const fileLines = normBefore.split('\n');
+  const oldLines = normOld.split('\n');
+  if (oldLines.length > 0 && oldLines.length <= fileLines.length) {
+    const matchStarts: number[] = [];
+    for (let i = 0; i <= fileLines.length - oldLines.length; i++) {
+      let ok = true;
+      for (let j = 0; j < oldLines.length; j++) {
+        if (fileLines[i + j].trimEnd() !== oldLines[j].trimEnd()) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        matchStarts.push(i);
+        i += oldLines.length - 1;
+      }
+    }
+
+    if (matchStarts.length === 1 || (replaceAll && matchStarts.length > 0)) {
+      const replacementLines = normNew.split('\n');
+      const nextLines: string[] = [];
+      let cursor = 0;
+      for (const startIdx of matchStarts) {
+        nextLines.push(...fileLines.slice(cursor, startIdx));
+        nextLines.push(...replacementLines);
+        cursor = startIdx + oldLines.length;
+      }
+      nextLines.push(...fileLines.slice(cursor));
+      const afterText = nextLines.join(fileEol);
+      return { matched: true, afterText, matchMode: 'trailing_ws_normalized' };
+    }
+
+    if (matchStarts.length > 1) {
+      return { matched: false, afterText: beforeText, ambiguousMatches: matchStarts.length };
+    }
+  }
+
+  return { matched: false, afterText: beforeText };
+}
+
 export async function executeTool(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ToolExecutionContext
 ): Promise<{ ok: boolean; rejected?: boolean; output: string; summary: string }> {
-  switch (toolName) {
-    case 'list_dir':
-      return execListDir(args, ctx);
-    case 'read_file':
-      return execReadFile(args, ctx);
-    case 'search_files':
-      return execSearchFiles(args, ctx);
-    case 'write_file':
-      return execWriteFile(args, ctx);
-    case 'edit_file':
-      return execEditFile(args, ctx);
-    case 'delete_file':
-      return execDeleteFile(args, ctx);
-    case 'run_command':
-      return execRunCommand(args, ctx);
-    case 'read_task_output':
-      return execReadTaskOutput(args);
-    case 'stop_task':
-      return execStopTask(args);
-    case 'web_fetch':
-      return execWebFetch(args, ctx);
-    default:
-      return {
-        ok: false,
-        output: `Unknown tool: ${toolName}`,
-        summary: `Unknown tool ${toolName}`,
-      };
+  try {
+    switch (toolName) {
+      case 'list_dir':
+        return execListDir(args, ctx);
+      case 'read_file':
+        return execReadFile(args, ctx);
+      case 'search_files':
+        return execSearchFiles(args, ctx);
+      case 'write_file':
+        return await execWriteFile(args, ctx);
+      case 'edit_file':
+        return await execEditFile(args, ctx);
+      case 'delete_file':
+        return await execDeleteFile(args, ctx);
+      case 'run_command':
+        return await execRunCommand(args, ctx);
+      case 'read_task_output':
+        return execReadTaskOutput(args);
+      case 'stop_task':
+        return execStopTask(args);
+      case 'web_fetch':
+        return await execWebFetch(args, ctx);
+      default:
+        return {
+          ok: false,
+          output: `Unknown tool: ${toolName}`,
+          summary: `Unknown tool ${toolName}`,
+        };
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const isPathGuardBlock = message.startsWith('PathGuard blocked');
+    return {
+      ok: false,
+      ...(isPathGuardBlock ? { rejected: true } : {}),
+      output: `Error executing ${toolName}: ${message}`,
+      summary: isPathGuardBlock ? `Blocked by PathGuard` : `${toolName} failed`,
+    };
   }
 }
 
 function execListDir(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const target = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.';
+  const target = resolvePathArg(args) || '.';
   const { absolutePath, relativePath } = ctx.guard.resolveInside(target);
   if (!fs.existsSync(absolutePath)) {
     return { ok: false, output: `Directory not found: ${relativePath}`, summary: `Missing ${relativePath}` };
+  }
+  if (!fs.statSync(absolutePath).isDirectory()) {
+    return {
+      ok: false,
+      output: `Not a directory: ${relativePath} (use read_file to inspect files)`,
+      summary: `Not a directory`,
+    };
   }
   const allEntries = fs
     .readdirSync(absolutePath, { withFileTypes: true })
@@ -353,17 +471,33 @@ function execListDir(args: Record<string, unknown>, ctx: ToolExecutionContext) {
 }
 
 function execReadFile(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const target = String(args.path ?? '');
+  const target = resolvePathArg(args);
+  if (!target) {
+    return { ok: false, output: 'Error: read_file requires a "path" parameter.', summary: 'Missing path' };
+  }
   const { absolutePath, relativePath } = ctx.guard.resolveInside(target);
   if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
     return { ok: false, output: `File not found: ${relativePath}`, summary: `Not found: ${relativePath}` };
   }
   const raw = fs.readFileSync(absolutePath, 'utf8');
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const start = Math.max(1, Number(args.start_line ?? 1) || 1);
+  const rawStart = args.start_line ?? args.offset ?? 1;
+  const parsedStart = Number(rawStart);
+  const start = Math.max(1, Number.isFinite(parsedStart) && parsedStart >= 1 ? Math.floor(parsedStart) : 1);
+  if (start > lines.length) {
+    return {
+      ok: true,
+      output: `(file ${relativePath} has ${lines.length} line${lines.length === 1 ? '' : 's'}; requested start_line ${start} is past EOF)`,
+      summary: `Read ${relativePath} (past EOF)`,
+    };
+  }
   const rawLimit = args.limit != null ? Number(args.limit) : READ_FILE_DEFAULT_LIMIT;
-  const lineLimit = Math.min(READ_FILE_MAX_LIMIT, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : READ_FILE_DEFAULT_LIMIT));
-  const requestedEnd = args.end_line != null ? Number(args.end_line) : start + lineLimit - 1;
+  const lineLimit = Math.min(
+    READ_FILE_MAX_LIMIT,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : READ_FILE_DEFAULT_LIMIT)
+  );
+  const parsedEnd = args.end_line != null ? Number(args.end_line) : NaN;
+  const requestedEnd = Number.isFinite(parsedEnd) && parsedEnd >= start ? Math.floor(parsedEnd) : start + lineLimit - 1;
   const clampedEnd = Math.min(lines.length, Math.min(start + READ_FILE_MAX_LIMIT - 1, Math.max(start, requestedEnd)));
   const slice = lines
     .slice(start - 1, clampedEnd)
@@ -380,10 +514,13 @@ function execReadFile(args: Record<string, unknown>, ctx: ToolExecutionContext) 
 }
 
 function execSearchFiles(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const query = String(args.query ?? '').trim();
+  const query = (resolveStringArg(args, ['query', 'pattern', 'text']) ?? '').trim();
   if (!query) return { ok: false, output: 'Search query cannot be empty', summary: 'Empty query' };
-  const target = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.';
+  const target = resolvePathArg(args) || '.';
   const { absolutePath, relativePath } = ctx.guard.resolveInside(target);
+  if (!fs.existsSync(absolutePath)) {
+    return { ok: false, output: `Path not found: ${relativePath}`, summary: `Missing ${relativePath}` };
+  }
   const rawMax = args.max_results != null ? Number(args.max_results) : SEARCH_DEFAULT_RESULTS;
   const maxResults = Math.min(
     SEARCH_MAX_RESULTS,
@@ -396,6 +533,39 @@ function execSearchFiles(args: Record<string, unknown>, ctx: ToolExecutionContex
   );
   const needle = query.toLowerCase();
   const matches: string[] = [];
+
+  const searchSingleFile = (full: string) => {
+    try {
+      const stat = fs.statSync(full);
+      if (stat.size > 512_000) return;
+      const text = fs.readFileSync(full, 'utf8');
+      if (!text.toLowerCase().includes(needle)) return;
+      const rel = path.relative(ctx.guard.root, full).replace(/\\/g, '/');
+      const lines = text.replace(/\r\n/g, '\n').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().includes(needle)) {
+          if (contextLines > 0) {
+            const from = Math.max(0, i - contextLines);
+            const to = Math.min(lines.length - 1, i + contextLines);
+            const block = lines
+              .slice(from, to + 1)
+              .map((l, offset) => {
+                const lineNum = from + offset + 1;
+                const sep = lineNum === i + 1 ? ':' : '-';
+                return `${rel}${sep}${lineNum}${sep} ${l.trim().slice(0, 180)}`;
+              })
+              .join('\n');
+            matches.push(block);
+          } else {
+            matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
+          }
+          if (matches.length >= maxResults) break;
+        }
+      }
+    } catch {
+      // Ignore binary/unreadable file
+    }
+  };
 
   const walk = (dir: string, depth: number) => {
     if (depth > 8 || matches.length >= maxResults) return;
@@ -414,41 +584,16 @@ function execSearchFiles(args: Record<string, unknown>, ctx: ToolExecutionContex
       if (entry.isDirectory()) {
         walk(full, depth + 1);
       } else if (entry.isFile()) {
-        try {
-          const stat = fs.statSync(full);
-          if (stat.size > 512_000) continue;
-          const text = fs.readFileSync(full, 'utf8');
-          if (!text.toLowerCase().includes(needle)) continue;
-          const rel = path.relative(ctx.guard.root, full).replace(/\\/g, '/');
-          const lines = text.replace(/\r\n/g, '\n').split('\n');
-          for (let i = 0; i < lines.length; i++) {
-            if (lines[i].toLowerCase().includes(needle)) {
-              if (contextLines > 0) {
-                const from = Math.max(0, i - contextLines);
-                const to = Math.min(lines.length - 1, i + contextLines);
-                const block = lines
-                  .slice(from, to + 1)
-                  .map((l, offset) => {
-                    const lineNum = from + offset + 1;
-                    const sep = lineNum === i + 1 ? ':' : '-';
-                    return `${rel}${sep}${lineNum}${sep} ${l.trim().slice(0, 180)}`;
-                  })
-                  .join('\n');
-                matches.push(block);
-              } else {
-                matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 180)}`);
-              }
-              if (matches.length >= maxResults) break;
-            }
-          }
-        } catch {
-          // Ignore binary/unreadable file
-        }
+        searchSingleFile(full);
       }
     }
   };
 
-  walk(absolutePath, 0);
+  if (fs.statSync(absolutePath).isFile()) {
+    searchSingleFile(absolutePath);
+  } else {
+    walk(absolutePath, 0);
+  }
   const output = matches.length ? matches.join('\n') : `No matches for "${query}" in ${relativePath}`;
   ctx.onDelta(output);
   return {
@@ -459,16 +604,34 @@ function execSearchFiles(args: Record<string, unknown>, ctx: ToolExecutionContex
 }
 
 async function execWriteFile(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const target = String(args.path ?? '');
-  const content = String(args.content ?? '');
+  const target = resolvePathArg(args);
+  if (!target) {
+    return { ok: false, output: 'Error: write_file requires a "path" parameter.', summary: 'Missing path' };
+  }
+  const content = resolveStringArg(args, ['content', 'text', 'file_content']);
+  if (content === undefined) {
+    return {
+      ok: false,
+      output: 'Error: write_file requires a "content" string parameter.',
+      summary: 'Missing content',
+    };
+  }
   const { absolutePath, relativePath } = ctx.guard.resolveInside(target);
 
   if (ctx.guard.permissionMode === 'read-only') {
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot write ${relativePath}`,
+      output: `Blocked by PathGuard (read-only mode): cannot write ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
       summary: `Blocked write to ${relativePath} (read-only)`,
+    };
+  }
+
+  if (fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()) {
+    return {
+      ok: false,
+      output: `Cannot write file because "${relativePath}" is a directory.`,
+      summary: `Target is a directory`,
     };
   }
 
@@ -492,6 +655,9 @@ async function execWriteFile(args: Record<string, unknown>, ctx: ToolExecutionCo
       reason: existed ? `Overwrite ${relativePath}` : `Create ${relativePath}`,
       diff: diffRes.diff,
     });
+    if (ctx.signal.aborted) {
+      return { ok: false, output: 'File write cancelled by user.', summary: 'Cancelled' };
+    }
     if (decision !== 'approve') {
       return {
         ok: false,
@@ -521,16 +687,34 @@ async function execWriteFile(args: Record<string, unknown>, ctx: ToolExecutionCo
 }
 
 async function execEditFile(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const target = String(args.path ?? '');
-  const oldText = String(args.old_text ?? '');
-  const newText = String(args.new_text ?? '');
+  const target = resolvePathArg(args);
+  if (!target) {
+    return { ok: false, output: 'Error: edit_file requires a "path" parameter.', summary: 'Missing path' };
+  }
+  const oldText = resolveStringArg(args, ['old_text', 'old_string', 'oldText', 'search', 'target_text']);
+  const newText = resolveStringArg(args, ['new_text', 'new_string', 'newText', 'replacement', 'replace']);
+  if (!oldText) {
+    return {
+      ok: false,
+      output: 'Error: edit_file requires a non-empty "old_text" string parameter.',
+      summary: 'Missing old_text',
+    };
+  }
+  if (newText === undefined) {
+    return {
+      ok: false,
+      output: 'Error: edit_file requires a "new_text" string parameter.',
+      summary: 'Missing new_text',
+    };
+  }
+
   const { absolutePath, relativePath } = ctx.guard.resolveInside(target);
 
   if (ctx.guard.permissionMode === 'read-only') {
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot edit ${relativePath}`,
+      output: `Blocked by PathGuard (read-only mode): cannot edit ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
       summary: `Blocked edit to ${relativePath} (read-only)`,
     };
   }
@@ -540,15 +724,30 @@ async function execEditFile(args: Record<string, unknown>, ctx: ToolExecutionCon
   }
 
   const beforeText = fs.readFileSync(absolutePath, 'utf8');
-  if (!oldText || !beforeText.includes(oldText)) {
+  const replaceAll = Boolean(args.replace_all ?? args.replaceAll);
+  const editRes = applyFileEdit(beforeText, oldText, newText, replaceAll);
+
+  if (!editRes.matched) {
+    const lineCount = beforeText.replace(/\r\n/g, '\n').split('\n').length;
+    const hint = editRes.ambiguousMatches
+      ? `Found ${editRes.ambiguousMatches} whitespace-similar matches in ${relativePath}; provide more surrounding context lines or pass replace_all=true.`
+      : `old_text was not found in ${relativePath} (${lineCount} lines). Use read_file to inspect the exact file contents before retrying.`;
     return {
       ok: false,
-      output: `old_text was not found verbatim in ${relativePath}`,
+      output: hint,
       summary: `Edit mismatch in ${relativePath}`,
     };
   }
 
-  const afterText = beforeText.replace(oldText, () => newText);
+  const afterText = editRes.afterText;
+  if (afterText === beforeText) {
+    return {
+      ok: true,
+      output: `No changes needed in ${relativePath} (content already matches new_text).`,
+      summary: `No changes in ${relativePath}`,
+    };
+  }
+
   const diffRes = createUnifiedDiff(relativePath, beforeText, afterText);
 
   ctx.onDiffProposed({
@@ -566,6 +765,9 @@ async function execEditFile(args: Record<string, unknown>, ctx: ToolExecutionCon
       reason: `Apply edit to ${relativePath}`,
       diff: diffRes.diff,
     });
+    if (ctx.signal.aborted) {
+      return { ok: false, output: 'File edit cancelled by user.', summary: 'Cancelled' };
+    }
     if (decision !== 'approve') {
       return {
         ok: false,
@@ -593,20 +795,30 @@ async function execEditFile(args: Record<string, unknown>, ctx: ToolExecutionCon
 }
 
 async function execDeleteFile(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const target = String(args.path ?? '');
+  const target = resolvePathArg(args);
+  if (!target) {
+    return { ok: false, output: 'Error: delete_file requires a "path" parameter.', summary: 'Missing path' };
+  }
   const { absolutePath, relativePath } = ctx.guard.resolveInside(target);
 
   if (ctx.guard.permissionMode === 'read-only') {
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot delete ${relativePath}`,
+      output: `Blocked by PathGuard (read-only mode): cannot delete ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
       summary: `Blocked delete of ${relativePath} (read-only)`,
     };
   }
 
-  if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
+  if (!fs.existsSync(absolutePath)) {
     return { ok: false, output: `File not found: ${relativePath}`, summary: `Missing ${relativePath}` };
+  }
+  if (fs.statSync(absolutePath).isDirectory()) {
+    return {
+      ok: false,
+      output: `Cannot delete directory "${relativePath}" with delete_file.`,
+      summary: `Target is a directory`,
+    };
   }
 
   const beforeText = fs.readFileSync(absolutePath, 'utf8');
@@ -626,6 +838,9 @@ async function execDeleteFile(args: Record<string, unknown>, ctx: ToolExecutionC
       reason: `Delete ${relativePath}`,
       diff: diffRes.diff,
     });
+    if (ctx.signal.aborted) {
+      return { ok: false, output: 'File deletion cancelled by user.', summary: 'Cancelled' };
+    }
     if (decision !== 'approve') {
       return {
         ok: false,
@@ -775,7 +990,7 @@ function destroyChildStdio(child: ChildProcess): void {
 }
 
 async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionContext) {
-  const command = String(args.command ?? '').trim();
+  const command = (resolveStringArg(args, ['command', 'cmd']) ?? '').trim();
   if (!command) {
     return { ok: false, output: 'Empty command', summary: 'Empty command' };
   }
@@ -784,7 +999,7 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot run "${command}"`,
+      output: `Blocked by PathGuard (read-only mode): cannot run "${command}". Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
       summary: `Blocked command (read-only)`,
     };
   }
@@ -795,6 +1010,13 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
       target: command,
       reason: `Run shell command in ${ctx.guard.root}`,
     });
+    if (ctx.signal.aborted) {
+      return {
+        ok: false,
+        output: 'Command cancelled by user.',
+        summary: 'Cancelled',
+      };
+    }
     if (decision !== 'approve') {
       return {
         ok: false,

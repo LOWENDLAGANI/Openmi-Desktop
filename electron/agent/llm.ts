@@ -23,6 +23,7 @@ export interface LlmToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  parseError?: string;
 }
 
 export class LlmApiError extends Error {
@@ -261,17 +262,35 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
   }
 }
 
-function parseStrictJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return {};
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
+export function parseToolArguments(raw: unknown): {
+  arguments: Record<string, unknown>;
+  parseError?: string;
+} {
+  if (raw == null) return { arguments: {} };
+  if (typeof raw === 'object') {
+    if (Array.isArray(raw)) {
+      return { arguments: {}, parseError: 'Expected a JSON object for tool arguments, received an array.' };
+    }
+    return { arguments: raw as Record<string, unknown> };
   }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { arguments: {} };
+    try {
+      let parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === 'string') {
+        parsed = JSON.parse(parsed);
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { arguments: parsed as Record<string, unknown> };
+      }
+      return { arguments: {}, parseError: 'Tool arguments JSON did not decode to an object.' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { arguments: {}, parseError: msg };
+    }
+  }
+  return { arguments: {}, parseError: `Unsupported tool arguments type: ${typeof raw}` };
 }
 
 function deduplicateToolCallId(rawId: string, seen: Set<string>, index: number): string {
@@ -503,14 +522,15 @@ async function streamOpenmiCloud(
           const rawId = String(ev.call_id ?? ev.id ?? `call_${Date.now()}_${toolCalls.length}`);
           const id = deduplicateToolCallId(rawId, seenCallIds, toolCalls.length);
           const name = String(ev.tool_name ?? ev.name ?? '').trim();
-          const rawArgs = ev.arguments;
-          const parsedArgs =
-            typeof rawArgs === 'string'
-              ? safeJsonObject(rawArgs)
-              : rawArgs && typeof rawArgs === 'object'
-                ? (rawArgs as Record<string, unknown>)
-                : {};
-          if (name) toolCalls.push({ id, name, arguments: parsedArgs });
+          const parsedArgs = parseToolArguments(ev.arguments);
+          if (name) {
+            toolCalls.push({
+              id,
+              name,
+              arguments: parsedArgs.arguments,
+              ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError } : {}),
+            });
+          }
         } else if (type === 'queue') {
           if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
             queueTicket = ev.ticket_id.trim();
@@ -707,7 +727,10 @@ async function streamOpenAiCompatible(
     let sawDone = false;
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
-    const pendingCalls = new Map<number, { id: string; name: string; argsText: string }>();
+    const pendingCalls = new Map<
+      number,
+      { id: string; hasRealId: boolean; name: string; argsText: string }
+    >();
 
     const thinkParser = new ThinkTagStreamParser(
       (chunk) => {
@@ -729,8 +752,8 @@ async function streamOpenAiCompatible(
       let idx = 0;
       for (const tc of pendingCalls.values()) {
         if (!tc.name.trim()) continue;
-        const parsed = parseStrictJsonObject(tc.argsText);
-        if (parsed === null) {
+        const parsed = parseToolArguments(tc.argsText);
+        if (parsed.parseError) {
           if (requireValidJson) {
             hadCorrupt = true;
             continue;
@@ -739,7 +762,8 @@ async function streamOpenAiCompatible(
         calls.push({
           id: deduplicateToolCallId(tc.id, seenCallIds, idx++),
           name: tc.name.trim(),
-          arguments: parsed ?? {},
+          arguments: parsed.arguments,
+          ...(parsed.parseError ? { parseError: parsed.parseError } : {}),
         });
       }
       return { calls, hadCorrupt };
@@ -829,17 +853,41 @@ async function streamOpenAiCompatible(
         if (Array.isArray(delta.tool_calls)) {
           callbacks.onStatus?.(null);
           for (const tc of delta.tool_calls as Array<Record<string, unknown>>) {
-            const idx = Number(tc.index ?? 0);
-            const existing = pendingCalls.get(idx) ?? {
-              id: `call_${Date.now()}_${idx}`,
+            const incomingId = typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim() : '';
+            let slot: number;
+            if (typeof tc.index === 'number' && Number.isFinite(tc.index)) {
+              const atIndex = pendingCalls.get(tc.index);
+              if (atIndex && incomingId && atIndex.hasRealId && atIndex.id !== incomingId) {
+                // Provider reused index 0 for a distinct tool call id -> allocate a fresh slot
+                slot = pendingCalls.size;
+                while (pendingCalls.has(slot)) slot++;
+              } else {
+                slot = tc.index;
+              }
+            } else if (incomingId) {
+              const matched = Array.from(pendingCalls.entries()).find(
+                ([, entry]) => entry.hasRealId && entry.id === incomingId
+              );
+              slot = matched ? matched[0] : pendingCalls.size;
+              while (!matched && pendingCalls.has(slot)) slot++;
+            } else {
+              slot = pendingCalls.size > 0 ? pendingCalls.size - 1 : 0;
+            }
+
+            const existing = pendingCalls.get(slot) ?? {
+              id: incomingId || `call_${Date.now()}_${slot}`,
+              hasRealId: Boolean(incomingId),
               name: '',
               argsText: '',
             };
-            if (typeof tc.id === 'string' && tc.id) existing.id = tc.id;
+            if (incomingId) {
+              existing.id = incomingId;
+              existing.hasRealId = true;
+            }
             const fn = (tc.function ?? {}) as Record<string, unknown>;
             if (typeof fn.name === 'string' && fn.name) existing.name += fn.name;
             if (typeof fn.arguments === 'string' && fn.arguments) existing.argsText += fn.arguments;
-            pendingCalls.set(idx, existing);
+            pendingCalls.set(slot, existing);
           }
         }
       });
@@ -979,6 +1027,10 @@ export function buildAnthropicMessages(messages: LlmMessage[]): Array<Record<str
     }
   }
 
+  if (anthropicMessages.length > 0 && anthropicMessages[0].role !== 'user') {
+    anthropicMessages.unshift({ role: 'user', content: 'Continue the task.' });
+  }
+
   return anthropicMessages;
 }
 
@@ -1026,15 +1078,16 @@ async function streamAnthropic(
       let idx = 0;
       for (const b of blocks.values()) {
         if (b.type !== 'tool_use' || !b.name.trim()) continue;
-        const parsed = parseStrictJsonObject(b.argsText);
-        if (parsed === null && requireValidJson) {
+        const parsed = parseToolArguments(b.argsText);
+        if (parsed.parseError && requireValidJson) {
           hadCorrupt = true;
           continue;
         }
         calls.push({
           id: deduplicateToolCallId(b.id, seenCallIds, idx++),
           name: b.name.trim(),
-          arguments: parsed ?? {},
+          arguments: parsed.arguments,
+          ...(parsed.parseError ? { parseError: parsed.parseError } : {}),
         });
       }
       return { calls, hadCorrupt };

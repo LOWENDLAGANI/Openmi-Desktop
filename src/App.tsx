@@ -240,6 +240,7 @@ export default function App() {
                           void openmi.selectSession(openmi.pendingApproval!.sessionId)
                         }
                         onRespond={(d) => void openmi.respondApproval(d)}
+                        onApproveAndTrust={() => void openmi.approveAndTrust()}
                       />
                     )}
                   </AnimatePresence>

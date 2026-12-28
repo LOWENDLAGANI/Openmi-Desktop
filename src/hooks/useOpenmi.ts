@@ -54,6 +54,7 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
           label: event.label,
           content: '',
           status: 'running',
+          timeoutMs: event.timeoutMs,
           timestamp: event.timestamp,
         };
         return { ...turn, items: [...turn.items, newItem] };
@@ -150,12 +151,19 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
       );
     }
 
+    case 'turn/status': {
+      return turns.map((turn) =>
+        turn.turnId === event.turnId ? { ...turn, statusMessage: event.message } : turn
+      );
+    }
+
     case 'turn/completed': {
       return turns.map((turn) =>
         turn.turnId === event.turnId
           ? {
               ...turn,
               status: event.status,
+              statusMessage: null,
               error: event.error,
               items: turn.items.map((item) =>
                 item.status === 'running'
@@ -310,6 +318,11 @@ export function useOpenmi() {
         setPendingApprovals((prev) =>
           prev.some((r) => r.requestId === event.requestId) ? prev : [...prev, event]
         );
+        return;
+      }
+
+      if (event.type === 'approval/resolved') {
+        setPendingApprovals((prev) => prev.filter((r) => r.requestId !== event.requestId));
         return;
       }
 
@@ -624,6 +637,10 @@ export function useOpenmi() {
     [pendingApproval]
   );
 
+  const approveAndTrust = useCallback(async () => {
+    await changePermissionMode('trusted');
+  }, [changePermissionMode]);
+
   const undoCheckpoint = useCallback(
     async (checkpointId: string) => {
       if (!activeSessionId) return;
@@ -703,6 +720,7 @@ export function useOpenmi() {
     togglePause,
     cancelRun,
     respondApproval,
+    approveAndTrust,
     undoCheckpoint,
     refreshCloudData,
     checkForUpdates,

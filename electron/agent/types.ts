@@ -93,6 +93,12 @@ export type AgentEvent =
     }
   | ApprovalRequestEvent
   | {
+      type: 'approval/resolved';
+      sessionId: string;
+      requestId: string;
+      decision: 'approve' | 'reject';
+    }
+  | {
       type: 'checkpoint/saved';
       sessionId: string;
       checkpointId: string;

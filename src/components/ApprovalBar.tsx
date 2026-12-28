@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Check, ShieldAlert, X } from 'lucide-react';
+import { Check, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import type { ApprovalRequestEvent } from '../types/openmi';
 import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 
@@ -9,6 +9,7 @@ interface ApprovalBarProps {
   isOtherSession?: boolean;
   onJumpToSession?: () => void;
   onRespond: (decision: 'approve' | 'reject') => void;
+  onApproveAndTrust?: () => void;
 }
 
 export const ApprovalBar: React.FC<ApprovalBarProps> = ({
@@ -16,6 +17,7 @@ export const ApprovalBar: React.FC<ApprovalBarProps> = ({
   isOtherSession = false,
   onJumpToSession,
   onRespond,
+  onApproveAndTrust,
 }) => {
   return (
     <motion.div
@@ -69,6 +71,20 @@ export const ApprovalBar: React.FC<ApprovalBarProps> = ({
             <X className="w-3.5 h-3.5" />
             Reject
           </motion.button>
+          {onApproveAndTrust && (
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.03 }}
+              whileTap={{ scale: 0.95 }}
+              transition={SPRING_SNAPPY}
+              onClick={onApproveAndTrust}
+              title="Approve this action and switch PathGuard to Trusted mode for future edits"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-500/35 transition-colors"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Trust
+            </motion.button>
+          )}
           <motion.button
             type="button"
             whileHover={{ scale: 1.03 }}

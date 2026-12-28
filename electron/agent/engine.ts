@@ -109,9 +109,14 @@ export class OpenmiAgentEngine {
     this.configStore.save(cfg);
     if (this.guard) {
       this.guard.permissionMode = mode;
-      return this.guard.getWorkspaceInfo();
     }
-    return null;
+    if (mode === 'trusted' || mode === 'read-only') {
+      const decision: 'approve' | 'reject' = mode === 'trusted' ? 'approve' : 'reject';
+      for (const reqId of Array.from(this.pendingApprovals.keys())) {
+        this.respondApproval(reqId, decision);
+      }
+    }
+    return this.guard ? this.guard.getWorkspaceInfo() : null;
   }
 
   async startTurn(params: {
@@ -209,8 +214,14 @@ export class OpenmiAgentEngine {
     for (const resolve of waiters) resolve(undefined);
     for (const [reqId, pending] of this.pendingApprovals.entries()) {
       if (pending.request.sessionId === turn.sessionId) {
-        pending.resolve('reject');
         this.pendingApprovals.delete(reqId);
+        pending.resolve('reject');
+        this.emitEvent({
+          type: 'approval/resolved',
+          sessionId: pending.request.sessionId,
+          requestId: reqId,
+          decision: 'reject',
+        });
       }
     }
     // Complete immediately so the UI never hangs waiting on a slow network socket or child process cleanup
@@ -223,6 +234,12 @@ export class OpenmiAgentEngine {
     if (!pending) return false;
     this.pendingApprovals.delete(requestId);
     pending.resolve(decision);
+    this.emitEvent({
+      type: 'approval/resolved',
+      sessionId: pending.request.sessionId,
+      requestId,
+      decision,
+    });
     return true;
   }
 
@@ -425,6 +442,11 @@ export class OpenmiAgentEngine {
           this.finishTurn(turn, 'cancelled');
           return;
         }
+
+        // Refresh system prompt so live permission mode or OPENMI.md changes take effect mid-turn
+        history[0] = { role: 'system', content: this.buildSystemPrompt(guard) };
+        history = sanitizeToolCallHistory(history);
+        this.sessionMessages.set(turn.sessionId, history);
 
         // Token-budget two-stage preflight compaction before every LLM step
         const preflight = await compactWireMessages({
@@ -668,23 +690,32 @@ export class OpenmiAgentEngine {
         emptyRetries = 0;
         ranAnyTool = true;
 
-        const loopNudges: string[] = [];
-
         // Execute each requested tool call sequentially
         for (const tc of stepResult.toolCalls) {
           if (turn.abortController.signal.aborted || turn.finished) {
+            this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
             this.finishTurn(turn, 'cancelled');
             return;
           }
           await this.waitIfPaused(turn, history);
           if (turn.abortController.signal.aborted || turn.finished) {
+            this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
             this.finishTurn(turn, 'cancelled');
             return;
           }
 
           const itemId = `item_tool_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
           const target = String(
-            tc.arguments.path ?? tc.arguments.command ?? tc.arguments.query ?? tc.arguments.url ?? tc.name
+            tc.arguments.path ??
+              tc.arguments.file_path ??
+              tc.arguments.filePath ??
+              tc.arguments.filename ??
+              tc.arguments.command ??
+              tc.arguments.cmd ??
+              tc.arguments.query ??
+              tc.arguments.pattern ??
+              tc.arguments.url ??
+              tc.name
           );
           const timeoutMs =
             tc.name === 'run_command' && !tc.arguments.run_in_background
@@ -722,95 +753,114 @@ export class OpenmiAgentEngine {
               reason: req.reason,
               diff: req.diff,
             };
-            this.emitForTurn(turn, approvalEvent);
             return new Promise<'approve' | 'reject'>((resolve) => {
               this.pendingApprovals.set(requestId, { request: approvalEvent, resolve });
+              this.emitForTurn(turn, approvalEvent);
             });
           };
 
           let toolRes: { ok: boolean; rejected?: boolean; output: string; summary: string };
 
-          if (this.mcpManager.isMcpTool(tc.name)) {
-            if (guard.permissionMode === 'read-only') {
+          if (tc.parseError) {
+            toolRes = {
+              ok: false,
+              output: `Error: Invalid JSON arguments for tool "${tc.name}": ${tc.parseError}. Retry with valid JSON arguments.`,
+              summary: `Invalid arguments`,
+            };
+          } else {
+            try {
+              if (this.mcpManager.isMcpTool(tc.name)) {
+                if (guard.permissionMode === 'read-only') {
+                  toolRes = {
+                    ok: false,
+                    rejected: true,
+                    output: `Blocked by PathGuard (read-only mode): cannot invoke MCP tool ${tc.name}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
+                    summary: `Blocked MCP tool (read-only)`,
+                  };
+                } else {
+                  let allowed = true;
+                  if (guard.permissionMode === 'ask') {
+                    const decision = await requestApproval({
+                      action: 'mcp_tool',
+                      target: `${tc.name}(${JSON.stringify(tc.arguments).slice(0, 120)})`,
+                      reason: `Invoke external MCP tool ${tc.name}`,
+                    });
+                    allowed = decision === 'approve';
+                  }
+
+                  if (!allowed) {
+                    toolRes = {
+                      ok: false,
+                      rejected: true,
+                      output: `User rejected MCP tool call: ${tc.name}`,
+                      summary: `Rejected MCP tool`,
+                    };
+                  } else {
+                    toolRes = await this.mcpManager.executeMcpTool(
+                      tc.name,
+                      tc.arguments,
+                      turn.abortController.signal
+                    );
+                    if (toolRes.output) {
+                      this.emitForTurn(turn, {
+                        type: 'item/delta',
+                        sessionId: turn.sessionId,
+                        turnId: turn.turnId,
+                        itemId,
+                        chunk: toolRes.output.slice(0, 4000),
+                      });
+                    }
+                  }
+                }
+              } else {
+                toolRes = await executeTool(tc.name, tc.arguments, {
+                  sessionId: turn.sessionId,
+                  turnId: turn.turnId,
+                  itemId,
+                  guard,
+                  checkpoints: this.checkpoints,
+                  signal: turn.abortController.signal,
+                  onDelta: (chunk) => {
+                    this.emitForTurn(turn, {
+                      type: 'item/delta',
+                      sessionId: turn.sessionId,
+                      turnId: turn.turnId,
+                      itemId,
+                      chunk,
+                    });
+                  },
+                  onDiffProposed: (payload) => {
+                    this.emitForTurn(turn, {
+                      type: 'diff/proposed',
+                      sessionId: turn.sessionId,
+                      turnId: turn.turnId,
+                      itemId,
+                      ...payload,
+                    });
+                  },
+                  onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
+                    this.emitForTurn(turn, {
+                      type: 'checkpoint/saved',
+                      sessionId: turn.sessionId,
+                      checkpointId,
+                      timestamp,
+                      summary,
+                      files,
+                    });
+                  },
+                  requestApproval,
+                });
+              }
+            } catch (toolErr) {
+              const msg = toolErr instanceof Error ? toolErr.message : String(toolErr);
+              const isPathGuardBlock = msg.startsWith('PathGuard blocked');
               toolRes = {
                 ok: false,
-                rejected: true,
-                output: `Blocked by PathGuard (read-only mode): cannot invoke MCP tool ${tc.name}`,
-                summary: `Blocked MCP tool (read-only)`,
+                ...(isPathGuardBlock ? { rejected: true } : {}),
+                output: `Error executing ${tc.name}: ${msg}`,
+                summary: isPathGuardBlock ? `Blocked by PathGuard` : `${tc.name} failed`,
               };
-            } else {
-              let allowed = true;
-              if (guard.permissionMode === 'ask') {
-                const decision = await requestApproval({
-                  action: 'mcp_tool',
-                  target: `${tc.name}(${JSON.stringify(tc.arguments).slice(0, 120)})`,
-                  reason: `Invoke external MCP tool ${tc.name}`,
-                });
-                allowed = decision === 'approve';
-              }
-
-              if (!allowed) {
-                toolRes = {
-                  ok: false,
-                  rejected: true,
-                  output: `User rejected MCP tool call: ${tc.name}`,
-                  summary: `Rejected MCP tool`,
-                };
-              } else {
-                toolRes = await this.mcpManager.executeMcpTool(
-                  tc.name,
-                  tc.arguments,
-                  turn.abortController.signal
-                );
-                if (toolRes.output) {
-                  this.emitForTurn(turn, {
-                    type: 'item/delta',
-                    sessionId: turn.sessionId,
-                    turnId: turn.turnId,
-                    itemId,
-                    chunk: toolRes.output.slice(0, 4000),
-                  });
-                }
-              }
             }
-          } else {
-            toolRes = await executeTool(tc.name, tc.arguments, {
-              sessionId: turn.sessionId,
-              turnId: turn.turnId,
-              itemId,
-              guard,
-              checkpoints: this.checkpoints,
-              signal: turn.abortController.signal,
-              onDelta: (chunk) => {
-                this.emitForTurn(turn, {
-                  type: 'item/delta',
-                  sessionId: turn.sessionId,
-                  turnId: turn.turnId,
-                  itemId,
-                  chunk,
-                });
-              },
-              onDiffProposed: (payload) => {
-                this.emitForTurn(turn, {
-                  type: 'diff/proposed',
-                  sessionId: turn.sessionId,
-                  turnId: turn.turnId,
-                  itemId,
-                  ...payload,
-                });
-              },
-              onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
-                this.emitForTurn(turn, {
-                  type: 'checkpoint/saved',
-                  sessionId: turn.sessionId,
-                  checkpointId,
-                  timestamp,
-                  summary,
-                  files,
-                });
-              },
-              requestApproval,
-            });
           }
 
           this.emitForTurn(turn, {
@@ -823,17 +873,7 @@ export class OpenmiAgentEngine {
             output: toolRes.output.slice(0, 4000),
           });
 
-          if (turn.abortController.signal.aborted || turn.finished) {
-            this.finishTurn(turn, 'cancelled');
-            return;
-          }
-
-          history.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            name: tc.name,
-            content: capOutput(toolRes.output, CURRENT_TURN_TOOL_RESULT_CAP),
-          });
+          let toolContent = capOutput(toolRes.output, CURRENT_TURN_TOOL_RESULT_CAP);
 
           // Loop detection matching Openmi-Android (LOOP_DETECTION_THRESHOLD = 3)
           if (isToolFailure(toolRes)) {
@@ -845,21 +885,29 @@ export class OpenmiAgentEngine {
               consecutiveFailCount = 1;
             }
             if (consecutiveFailCount === LOOP_DETECTION_THRESHOLD) {
-              loopNudges.push(
-                `System notice: '${tc.name}' has failed ${LOOP_DETECTION_THRESHOLD} times in a row with the exact same arguments and error. Stop repeating it — inspect the error details carefully, verify file paths/contents/tools, and change your strategy.`
-              );
+              toolContent += `\n\n[System notice: '${tc.name}' has failed ${LOOP_DETECTION_THRESHOLD} times in a row with the exact same arguments and error. Stop repeating it — inspect the error details carefully, verify file paths/contents/tools, and change your strategy.]`;
             }
           } else {
             lastFailSignature = null;
             consecutiveFailCount = 0;
           }
-        }
 
-        for (const nudge of loopNudges) {
-          history.push({ role: 'system', content: nudge });
+          history.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.name,
+            content: toolContent,
+          });
+
+          if (turn.abortController.signal.aborted || turn.finished) {
+            this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
+            this.finishTurn(turn, 'cancelled');
+            return;
+          }
         }
       }
     } catch (err) {
+      this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
       if (turn.abortController.signal.aborted || turn.finished) {
         this.finishTurn(turn, 'cancelled');
         return;
@@ -884,6 +932,53 @@ export class OpenmiAgentEngine {
       timestamp: new Date().toISOString(),
     });
   }
+}
+
+/**
+ * Ensures conversation wire history never has dangling assistant.tool_calls without matching
+ * role='tool' responses (or orphaned role='tool' messages), which would cause strict providers
+ * to reject subsequent turns with HTTP 400 after a mid-turn cancel or error.
+ */
+export function sanitizeToolCallHistory(messages: LlmMessage[]): LlmMessage[] {
+  const out: LlmMessage[] = [];
+  let i = 0;
+  while (i < messages.length) {
+    const msg = messages[i];
+    if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
+      out.push(msg);
+      const expected = new Map(msg.tool_calls.map((tc) => [tc.id, tc.function.name]));
+      const seen = new Set<string>();
+      let j = i + 1;
+      while (j < messages.length && messages[j].role === 'tool') {
+        const toolMsg = messages[j];
+        if (toolMsg.tool_call_id && expected.has(toolMsg.tool_call_id) && !seen.has(toolMsg.tool_call_id)) {
+          seen.add(toolMsg.tool_call_id);
+          out.push(toolMsg);
+        }
+        j++;
+      }
+      for (const [callId, toolName] of expected.entries()) {
+        if (!seen.has(callId)) {
+          out.push({
+            role: 'tool',
+            tool_call_id: callId,
+            name: toolName,
+            content: 'Tool execution was interrupted before completion.',
+          });
+        }
+      }
+      i = j;
+      continue;
+    }
+    if (msg.role === 'tool') {
+      // Orphaned tool result without a preceding assistant tool_calls block -> drop
+      i++;
+      continue;
+    }
+    out.push(msg);
+    i++;
+  }
+  return out;
 }
 
 function isToolFailure(out: { ok: boolean; rejected?: boolean; output: string }): boolean {

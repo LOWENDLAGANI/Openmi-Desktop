@@ -6,10 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { CheckpointManager } from '../electron/agent/checkpoints';
-import { reconstructMessagesFromSession } from '../electron/agent/engine';
-import { buildAnthropicMessages, streamLlmStep } from '../electron/agent/llm';
+import {
+  OpenmiAgentEngine,
+  reconstructMessagesFromSession,
+  sanitizeToolCallHistory,
+} from '../electron/agent/engine';
+import { buildAnthropicMessages, parseToolArguments, streamLlmStep } from '../electron/agent/llm';
+import { McpManager } from '../electron/agent/mcp';
 import { PathGuard } from '../electron/agent/pathGuard';
 import {
+  applyFileEdit,
   assertSafeWebFetchUrl,
   executeTool,
   isPrivateOrLocalIp,
@@ -1217,5 +1223,192 @@ test('LLM Streaming: keeps retrying slow providers across 408/500/524/headers ti
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
   }
 });
+
+test('edit_file: matches Windows CRLF files with LF old_text, preserves CRLF, supports trailing-ws fallback and param aliases', async () => {
+  const workspace = makeTempDir('edit-crlf');
+  const userDataDir = makeTempDir('edit-crlf-data');
+  try {
+    const targetFile = path.join(workspace, 'app.ts');
+    fs.writeFileSync(targetFile, 'const a = 1;   \r\nconst b = 2;\r\nconst c = 3;\r\n', 'utf8');
+
+    // Direct helper check for CRLF preservation
+    const crlfRes = applyFileEdit('line1\r\nline2\r\nline3\r\n', 'line1\nline2', 'line1_new\nline2_new');
+    assert.equal(crlfRes.matched, true);
+    assert.equal(crlfRes.matchMode, 'eol_normalized');
+    assert.equal(crlfRes.afterText, 'line1_new\r\nline2_new\r\nline3\r\n');
+
+    const guard = new PathGuard(workspace, 'trusted');
+    const checkpoints = new CheckpointManager(userDataDir);
+
+    // Edit via executeTool using LF + parameter aliases (file_path, old_string, new_string) and trailing whitespace mismatch
+    const res = await executeTool(
+      'edit_file',
+      {
+        file_path: 'app.ts',
+        old_string: 'const a = 1;\nconst b = 2;',
+        new_string: 'const a = 10;\nconst b = 20;',
+      },
+      {
+        sessionId: 'ses_crlf',
+        turnId: 'turn_1',
+        itemId: 'item_1',
+        guard,
+        checkpoints,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+        onDiffProposed: () => {},
+        onCheckpointSaved: () => {},
+        requestApproval: async () => 'approve',
+      }
+    );
+
+    assert.equal(res.ok, true);
+    const updated = fs.readFileSync(targetFile, 'utf8');
+    assert.equal(updated, 'const a = 10;\r\nconst b = 20;\r\nconst c = 3;\r\n');
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('executeTool & PathGuard: never throws uncaught on outside paths, missing write_file content, list_dir on file, or ..filename', async () => {
+  const workspace = makeTempDir('tool-safety');
+  const userDataDir = makeTempDir('tool-safety-data');
+  try {
+    fs.writeFileSync(path.join(workspace, 'keep.txt'), 'do not wipe me', 'utf8');
+    fs.writeFileSync(path.join(workspace, '..env'), 'DOTDOT=1', 'utf8');
+
+    const guard = new PathGuard(workspace, 'trusted');
+    const checkpoints = new CheckpointManager(userDataDir);
+    const baseCtx = {
+      sessionId: 'ses_safe',
+      turnId: 'turn_1',
+      itemId: 'item_1',
+      guard,
+      checkpoints,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+      onDiffProposed: () => {},
+      onCheckpointSaved: () => {},
+      requestApproval: async () => 'approve' as const,
+    };
+
+    // Outside-workspace path returns rejected result instead of throwing
+    const outside = await executeTool('edit_file', { path: '../outside.txt', old_text: 'a', new_text: 'b' }, baseCtx);
+    assert.equal(outside.ok, false);
+    assert.equal(outside.rejected, true);
+    assert.match(outside.output, /PathGuard blocked/i);
+
+    // Missing content in write_file returns error and does NOT wipe existing file
+    const missingContent = await executeTool('write_file', { path: 'keep.txt' }, baseCtx);
+    assert.equal(missingContent.ok, false);
+    assert.equal(fs.readFileSync(path.join(workspace, 'keep.txt'), 'utf8'), 'do not wipe me');
+
+    // list_dir on a file returns clean error instead of throwing ENOTDIR
+    const listFile = await executeTool('list_dir', { path: 'keep.txt' }, baseCtx);
+    assert.equal(listFile.ok, false);
+    assert.match(listFile.output, /Not a directory/i);
+
+    // Files starting with ".." inside workspace are allowed by PathGuard
+    const dotdot = guard.resolveInside('..env');
+    assert.equal(dotdot.relativePath, '..env');
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('parseToolArguments & sanitizeToolCallHistory: handles double-encoded JSON, parse errors, and dangling tool calls', () => {
+  const doubleEncoded = parseToolArguments(JSON.stringify(JSON.stringify({ path: 'src/App.tsx' })));
+  assert.equal(doubleEncoded.parseError, undefined);
+  assert.deepEqual(doubleEncoded.arguments, { path: 'src/App.tsx' });
+
+  const broken = parseToolArguments('{"path":"src/App.tsx",');
+  assert.ok(broken.parseError);
+
+  const repaired = sanitizeToolCallHistory([
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'edit files' },
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { id: 'call_1', type: 'function', function: { name: 'edit_file', arguments: '{}' } },
+        { id: 'call_2', type: 'function', function: { name: 'edit_file', arguments: '{}' } },
+      ],
+    },
+    { role: 'tool', tool_call_id: 'call_1', name: 'edit_file', content: 'ok' },
+    // call_2 missing (e.g. cancelled mid-turn), plus an orphaned tool message later
+    { role: 'user', content: 'try again' },
+    { role: 'tool', tool_call_id: 'orphan_99', name: 'read_file', content: 'stale' },
+  ]);
+
+  assert.equal(repaired.length, 6);
+  assert.equal(repaired[3].role, 'tool');
+  assert.equal(repaired[3].tool_call_id, 'call_1');
+  assert.equal(repaired[4].role, 'tool');
+  assert.equal(repaired[4].tool_call_id, 'call_2');
+  assert.equal(repaired[5].role, 'user');
+});
+
+test('OpenmiAgentEngine: switching PathGuard mode to trusted auto-approves pending approval and emits approval/resolved', () => {
+  const userDataDir = makeTempDir('engine-apr-data');
+  const configDir = makeTempDir('engine-apr-cfg');
+  const workspace = makeTempDir('engine-apr-ws');
+  try {
+    const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+    const cloudClient = new OpenmiCloudClient(configStore);
+    const sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
+    const checkpoints = new CheckpointManager(userDataDir);
+    const mcpManager = new McpManager();
+    const emitted: AgentEvent[] = [];
+
+    const engine = new OpenmiAgentEngine(
+      configStore,
+      cloudClient,
+      sessionStore,
+      checkpoints,
+      mcpManager,
+      (ev) => emitted.push(ev)
+    );
+    engine.openWorkspace(workspace, 'ask');
+
+    let resolvedDecision: 'approve' | 'reject' | null = null;
+    const pendingMap = (engine as unknown as {
+      pendingApprovals: Map<string, { request: AgentEvent; resolve: (d: 'approve' | 'reject') => void }>;
+    }).pendingApprovals;
+    pendingMap.set('apr_test_1', {
+      request: {
+        type: 'approval/request',
+        sessionId: 'ses_1',
+        requestId: 'apr_test_1',
+        action: 'file_edit',
+        target: 'index.ts',
+        reason: 'Apply edit to index.ts',
+      },
+      resolve: (d) => {
+        resolvedDecision = d;
+      },
+    });
+
+    const ws = engine.setPermissionMode('trusted');
+    assert.equal(ws?.permissionMode, 'trusted');
+    assert.equal(resolvedDecision, 'approve');
+    assert.equal(engine.getPendingApprovals().length, 0);
+    assert.ok(
+      emitted.some(
+        (ev) =>
+          ev.type === 'approval/resolved' &&
+          ev.requestId === 'apr_test_1' &&
+          ev.decision === 'approve'
+      )
+    );
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 
 

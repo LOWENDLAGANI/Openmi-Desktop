@@ -22,16 +22,22 @@ export class PathGuard {
    * inside the locked workspace root (preventing `..` and symlink escapes).
    */
   resolveInside(targetPath: string): { absolutePath: string; relativePath: string } {
-    if (!targetPath || typeof targetPath !== 'string') {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) {
       throw new Error('PathGuard: target path is required');
     }
 
-    const candidate = path.isAbsolute(targetPath)
-      ? path.resolve(targetPath)
-      : path.resolve(this.root, targetPath);
+    const trimmed = targetPath.trim();
+    let candidate = path.isAbsolute(trimmed)
+      ? path.resolve(trimmed)
+      : path.resolve(this.root, trimmed);
 
     if (!this.isSubPath(this.root, candidate)) {
-      throw new Error(`PathGuard blocked access outside workspace: ${targetPath}`);
+      if (this.isSubPath(this.realRoot, candidate)) {
+        const relFromReal = path.relative(this.realRoot, candidate);
+        candidate = path.resolve(this.root, relFromReal);
+      } else {
+        throw new Error(`PathGuard blocked access outside workspace: ${targetPath}`);
+      }
     }
 
     // Check realpath of the deepest existing ancestor to block symlink escapes
@@ -54,10 +60,18 @@ export class PathGuard {
   }
 
   private isSubPath(parent: string, child: string): boolean {
-    const normalize = (p: string) =>
-      process.platform === 'win32' ? p.toLowerCase() : p;
+    const normalize = (p: string) => {
+      const stripped = process.platform === 'win32' ? p.replace(/^\\\\\?\\/, '') : p;
+      return process.platform === 'win32' ? stripped.toLowerCase() : stripped;
+    };
     const rel = path.relative(normalize(parent), normalize(child));
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    return (
+      rel === '' ||
+      (rel !== '..' &&
+        !rel.startsWith(`..${path.sep}`) &&
+        !rel.startsWith('../') &&
+        !path.isAbsolute(rel))
+    );
   }
 
   getWorkspaceInfo(): WorkspaceInfo {
