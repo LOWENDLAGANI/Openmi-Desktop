@@ -17,6 +17,8 @@ import type {
   RemoteControlConfig,
   SessionRecord,
   SessionSummary,
+  TurnStopInfo,
+  TurnStopReason,
   WorkspaceInfo,
 } from '../../electron/agent/types';
 import type { VersionGateResult } from '../../electron/cloud';
@@ -47,6 +49,8 @@ export type {
   RemoteStatus,
   SessionRecord,
   SessionSummary,
+  TurnStopInfo,
+  TurnStopReason,
   UpdaterState,
   UpdaterStatus,
   VersionGateResult,
@@ -83,6 +87,7 @@ export interface FeedTurn {
   status: 'running' | 'paused' | 'success' | 'cancelled' | 'error';
   statusMessage?: string | null;
   error?: string;
+  stopInfo?: TurnStopInfo;
   items: FeedItem[];
   checkpoints: Array<{
     checkpointId: string;

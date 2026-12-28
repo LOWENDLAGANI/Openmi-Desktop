@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   ArrowDown,
   Brain,
   Check,
@@ -12,6 +13,7 @@ import {
   FileX2,
   FolderOpen,
   History,
+  Info,
   Loader2,
   PauseCircle,
   Sparkles,
@@ -19,7 +21,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react';
-import type { FeedItem, FeedTurn, WorkspaceInfo } from '../types/openmi';
+import type { FeedItem, FeedTurn, TurnStopInfo, WorkspaceInfo } from '../types/openmi';
 import {
   SPRING_GENTLE,
   SPRING_SMOOTH,
@@ -273,6 +275,83 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
   );
 };
 
+const formatStopSummary = (info: TurnStopInfo): string => {
+  const finishLabel = info.rawFinishReason ?? info.finishReason ?? 'none';
+  const parts: string[] = [];
+  if (info.reason === 'content_filter') {
+    parts.push(`Stopped by provider filter (finish_reason: ${finishLabel})`);
+  } else if (info.reason === 'unknown') {
+    parts.push(`Stopped with finish_reason: ${finishLabel}`);
+  } else if (info.reason === 'no_tool_calls') {
+    parts.push(`Stopped · finish_reason: ${finishLabel} (no tool calls)`);
+  } else {
+    parts.push(`finish_reason: ${finishLabel}`);
+  }
+  if (info.steps > 0) parts.push(`${info.steps} ${info.steps === 1 ? 'step' : 'steps'}`);
+  if (info.toolCalls > 0) parts.push(`${info.toolCalls} ${info.toolCalls === 1 ? 'tool' : 'tools'}`);
+  if (info.continuations > 0) parts.push(`${info.continuations} cont.`);
+  if (info.emptyRetries > 0) parts.push(`${info.emptyRetries} empty retries`);
+  if (info.sawDone === false) parts.push('no done event');
+  if (info.provider) parts.push(info.provider);
+  return parts.join(' · ');
+};
+
+const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
+  const [expanded, setExpanded] = useState(false);
+  const isWarning = stopInfo.reason === 'content_filter' || stopInfo.reason === 'unknown';
+  const summary = formatStopSummary(stopInfo);
+
+  if (isWarning) {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={SPRING_SMOOTH}
+        className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 select-text"
+      >
+        <div className="flex items-start gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-medium">{summary}</div>
+            {stopInfo.detail && <div className="text-[11px] text-amber-200/80">{stopInfo.detail}</div>}
+          </div>
+        </div>
+      </motion.div>
+    );
+  }
+
+  return (
+    <div className="pt-0.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono-code text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.04] transition-colors text-left"
+        title={stopInfo.detail || 'Click to inspect turn stop diagnostics'}
+      >
+        <Info className="w-3 h-3 shrink-0 text-zinc-500" />
+        <span className="truncate">{summary}</span>
+      </button>
+      {expanded && (
+        <div className="mt-1.5 rounded-lg border border-white/[0.07] bg-[#111114] px-3 py-2 text-[11px] font-mono-code text-zinc-400 space-y-0.5 select-text">
+          {stopInfo.detail && <div className="text-zinc-300">{stopInfo.detail}</div>}
+          <div>
+            reason={stopInfo.reason} · finish_reason={stopInfo.finishReason ?? 'none'}
+            {stopInfo.rawFinishReason && stopInfo.rawFinishReason !== stopInfo.finishReason
+              ? ` (raw=${stopInfo.rawFinishReason})`
+              : ''}
+            {stopInfo.sawDone !== undefined ? ` · saw_done=${String(stopInfo.sawDone)}` : ''}
+          </div>
+          <div>
+            steps={stopInfo.steps} · tool_calls={stopInfo.toolCalls} · continuations={stopInfo.continuations} ·
+            empty_retries={stopInfo.emptyRetries}
+            {stopInfo.provider ? ` · provider=${stopInfo.provider}` : ''}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ActionFeed: React.FC<ActionFeedProps> = ({
   workspace,
   turns,
@@ -507,7 +586,16 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
             {turn.status === 'cancelled' && (
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] text-[11px] text-zinc-400">
                 <XCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                <span>Stopped by user</span>
+                <span>
+                  Stopped by user
+                  {turn.stopInfo && turn.stopInfo.steps > 0
+                    ? ` · ${turn.stopInfo.steps} ${turn.stopInfo.steps === 1 ? 'step' : 'steps'}${
+                        turn.stopInfo.toolCalls > 0
+                          ? ` · ${turn.stopInfo.toolCalls} ${turn.stopInfo.toolCalls === 1 ? 'tool' : 'tools'}`
+                          : ''
+                      }`
+                    : ''}
+                </span>
               </div>
             )}
 
@@ -516,10 +604,24 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={SPRING_SMOOTH}
-                className="px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200 whitespace-pre-wrap break-words select-text"
+                className="px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200 whitespace-pre-wrap break-words select-text space-y-1.5"
               >
-                {turn.error}
+                <div>{turn.error}</div>
+                {turn.stopInfo && (
+                  <div className="text-[11px] font-mono-code text-rose-300/75">
+                    reason={turn.stopInfo.reason}
+                    {turn.stopInfo.finishReason ? ` · finish_reason=${turn.stopInfo.finishReason}` : ''}
+                    {turn.stopInfo.sawDone !== undefined ? ` · saw_done=${String(turn.stopInfo.sawDone)}` : ''}
+                    {` · steps=${turn.stopInfo.steps} · tools=${turn.stopInfo.toolCalls}`}
+                    {turn.stopInfo.continuations > 0 ? ` · cont=${turn.stopInfo.continuations}` : ''}
+                    {turn.stopInfo.provider ? ` · ${turn.stopInfo.provider}` : ''}
+                  </div>
+                )}
               </motion.div>
+            )}
+
+            {turn.status === 'success' && turn.stopInfo && (
+              <TurnStopFooter stopInfo={turn.stopInfo} />
             )}
 
             {turn.checkpoints.length > 0 && (

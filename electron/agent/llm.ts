@@ -42,6 +42,10 @@ export interface StreamTurnResult {
   thinking: string;
   toolCalls: LlmToolCall[];
   finishReason: string;
+  rawFinishReason?: string;
+  sawDone?: boolean;
+  stopDetail?: string;
+  providerLabel?: string;
   hadThinking: boolean;
   promptTokens?: number;
   completionTokens?: number;
@@ -415,6 +419,8 @@ async function streamOpenmiCloud(
     let text = '';
     let thinking = '';
     let finishReason = 'stop';
+    let rawFinishReason: string | undefined;
+    let stopDetail: string | undefined;
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
     const toolCalls: LlmToolCall[] = [];
@@ -546,7 +552,8 @@ async function streamOpenmiCloud(
         } else if (type === 'done') {
           sawDone = true;
           if (typeof ev.finish_reason === 'string' && ev.finish_reason.trim()) {
-            finishReason = ev.finish_reason.trim();
+            rawFinishReason = ev.finish_reason.trim();
+            finishReason = rawFinishReason;
           } else if (toolCalls.length > 0) {
             finishReason = 'tool_calls';
           }
@@ -572,6 +579,7 @@ async function streamOpenmiCloud(
             if (text.length > 0 || thinking.length > 0) {
               sawDone = true;
               finishReason = 'interrupted';
+              stopDetail = `Cloud SSE error (${code}): ${message}`;
               return 'stop';
             }
             if (transientAttempt < opts.maxTransientRetries) {
@@ -591,6 +599,7 @@ async function streamOpenmiCloud(
       if (callbacks.signal.aborted) throw err;
       if (err instanceof LlmApiError) throw err;
 
+      const errMsg = err instanceof Error ? err.message : String(err);
       if (toolCalls.length > 0) {
         callbacks.onStatus?.(null);
         return {
@@ -598,6 +607,10 @@ async function streamOpenmiCloud(
           thinking,
           toolCalls,
           finishReason: 'tool_calls',
+          rawFinishReason,
+          sawDone: false,
+          stopDetail: `Stream ended after tool calls: ${errMsg}`,
+          providerLabel: 'Openmi Cloud',
           hadThinking: thinking.length > 0,
           promptTokens,
           completionTokens,
@@ -610,6 +623,10 @@ async function streamOpenmiCloud(
           thinking,
           toolCalls: [],
           finishReason: 'interrupted',
+          rawFinishReason,
+          sawDone: false,
+          stopDetail: errMsg,
+          providerLabel: 'Openmi Cloud',
           hadThinking: thinking.length > 0,
           promptTokens,
           completionTokens,
@@ -661,6 +678,7 @@ async function streamOpenmiCloud(
         finishReason = 'tool_calls';
       } else if (text.length > 0 || thinking.length > 0) {
         finishReason = 'interrupted';
+        stopDetail = stopDetail ?? 'Stream closed before done event';
       } else if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
         const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
@@ -684,6 +702,10 @@ async function streamOpenmiCloud(
       thinking,
       toolCalls,
       finishReason,
+      rawFinishReason,
+      sawDone,
+      stopDetail,
+      providerLabel: 'Openmi Cloud',
       hadThinking: thinking.length > 0,
       promptTokens,
       completionTokens,
@@ -724,7 +746,10 @@ async function streamOpenAiCompatible(
     let text = '';
     let thinking = '';
     let finishReason = 'stop';
+    let rawFinishReason: string | undefined;
+    let stopDetail: string | undefined;
     let sawDone = false;
+    let transientSseRetry = false;
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
     const pendingCalls = new Map<
@@ -821,6 +846,32 @@ async function streamOpenAiCompatible(
           return;
         }
 
+        if (parsed.error && typeof parsed.error === 'object') {
+          const errObj = parsed.error as Record<string, unknown>;
+          const code =
+            (typeof errObj.code === 'string' && errObj.code) ||
+            (typeof errObj.type === 'string' && errObj.type) ||
+            'stream_error';
+          const message = String(errObj.message ?? code);
+          if (isTransientSseError(code, message)) {
+            if (text.length > 0 || thinking.length > 0 || pendingCalls.size > 0) {
+              sawDone = true;
+              finishReason = 'interrupted';
+              stopDetail = `${provider.name} SSE error (${code}): ${message}`;
+              return 'stop';
+            }
+            if (transientAttempt < opts.maxTransientRetries) {
+              transientSseRetry = true;
+              return 'stop';
+            }
+          }
+          throw new LlmApiError(
+            `${provider.name} stream error: ${message}`,
+            typeof errObj.status === 'number' ? errObj.status : undefined,
+            code
+          );
+        }
+
         const usage = parsed.usage as Record<string, unknown> | undefined;
         if (usage) {
           if (typeof usage.prompt_tokens === 'number') promptTokens = usage.prompt_tokens;
@@ -830,7 +881,8 @@ async function streamOpenAiCompatible(
         const choices = Array.isArray(parsed.choices) ? (parsed.choices as Array<Record<string, unknown>>) : [];
         const choice0 = choices[0];
         if (typeof choice0?.finish_reason === 'string' && choice0.finish_reason.trim()) {
-          finishReason = choice0.finish_reason.trim();
+          rawFinishReason = choice0.finish_reason.trim();
+          finishReason = rawFinishReason;
           sawDone = true;
         }
         const delta = (choice0?.delta ?? {}) as Record<string, unknown>;
@@ -896,6 +948,7 @@ async function streamOpenAiCompatible(
       if (callbacks.signal.aborted) throw err;
       if (err instanceof LlmApiError) throw err;
 
+      const errMsg = err instanceof Error ? err.message : String(err);
       const { calls } = finalizeToolCalls(true);
       if (calls.length > 0) {
         callbacks.onStatus?.(null);
@@ -904,6 +957,10 @@ async function streamOpenAiCompatible(
           thinking,
           toolCalls: calls,
           finishReason: 'tool_calls',
+          rawFinishReason,
+          sawDone: false,
+          stopDetail: `Stream ended after tool calls: ${errMsg}`,
+          providerLabel: provider.name,
           hadThinking: thinking.length > 0,
           promptTokens,
           completionTokens,
@@ -916,6 +973,10 @@ async function streamOpenAiCompatible(
           thinking,
           toolCalls: [],
           finishReason: 'interrupted',
+          rawFinishReason,
+          sawDone: false,
+          stopDetail: errMsg,
+          providerLabel: provider.name,
           hadThinking: thinking.length > 0,
           promptTokens,
           completionTokens,
@@ -936,6 +997,16 @@ async function streamOpenAiCompatible(
 
     thinkParser.flush();
 
+    if (transientSseRetry) {
+      transientAttempt++;
+      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+      callbacks.onStatus?.(
+        `${provider.name} stream interrupted — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+      );
+      await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+      continue;
+    }
+
     const requireValidJson = !sawDone || finishReason === 'length';
     const { calls: toolCalls, hadCorrupt } = finalizeToolCalls(requireValidJson);
 
@@ -944,6 +1015,11 @@ async function streamOpenAiCompatible(
         finishReason = 'tool_calls';
       } else if (text.length > 0 || thinking.length > 0 || hadCorrupt) {
         finishReason = 'interrupted';
+        stopDetail =
+          stopDetail ??
+          (hadCorrupt
+            ? 'Stream closed with truncated tool call JSON'
+            : 'Stream closed before [DONE] / finish_reason');
       } else if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
         const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
@@ -961,6 +1037,7 @@ async function streamOpenAiCompatible(
       }
     } else if (hadCorrupt && toolCalls.length === 0 && finishReason !== 'length') {
       finishReason = 'interrupted';
+      stopDetail = stopDetail ?? 'Tool call arguments JSON was truncated or malformed';
     }
 
     callbacks.onStatus?.(null);
@@ -969,6 +1046,10 @@ async function streamOpenAiCompatible(
       thinking,
       toolCalls,
       finishReason,
+      rawFinishReason,
+      sawDone,
+      stopDetail,
+      providerLabel: provider.name,
       hadThinking: thinking.length > 0,
       promptTokens,
       completionTokens,
@@ -1066,7 +1147,10 @@ async function streamAnthropic(
     let text = '';
     let thinking = '';
     let finishReason = 'stop';
+    let rawFinishReason: string | undefined;
+    let stopDetail: string | undefined;
     let sawDone = false;
+    let transientSseRetry = false;
     let promptTokens: number | undefined;
     let completionTokens: number | undefined;
     const blocks = new Map<number, { type: string; id: string; name: string; argsText: string }>();
@@ -1148,17 +1232,41 @@ async function streamAnthropic(
         }
 
         const type = String(parsed.type ?? '');
-        if (type === 'message_start') {
+        if (type === 'error') {
+          const errObj = (parsed.error && typeof parsed.error === 'object'
+            ? (parsed.error as Record<string, unknown>)
+            : parsed) as Record<string, unknown>;
+          const code =
+            (typeof errObj.type === 'string' && errObj.type) ||
+            (typeof errObj.code === 'string' && errObj.code) ||
+            'stream_error';
+          const message = String(errObj.message ?? code);
+          if (isTransientSseError(code, message)) {
+            if (text.length > 0 || thinking.length > 0 || blocks.size > 0) {
+              sawDone = true;
+              finishReason = 'interrupted';
+              stopDetail = `Anthropic SSE error (${code}): ${message}`;
+              return 'stop';
+            }
+            if (transientAttempt < opts.maxTransientRetries) {
+              transientSseRetry = true;
+              return 'stop';
+            }
+          }
+          throw new LlmApiError(`Anthropic stream error: ${message}`, undefined, code);
+        } else if (type === 'message_start') {
           const message = parsed.message as Record<string, unknown> | undefined;
           const usage = message?.usage as Record<string, unknown> | undefined;
           if (typeof usage?.input_tokens === 'number') promptTokens = usage.input_tokens;
         } else if (type === 'message_delta') {
           const delta = (parsed.delta ?? {}) as Record<string, unknown>;
           if (delta.stop_reason === 'max_tokens') {
+            rawFinishReason = 'max_tokens';
             finishReason = 'length';
             sawDone = true;
           } else if (typeof delta.stop_reason === 'string' && delta.stop_reason.trim()) {
-            finishReason = delta.stop_reason.trim();
+            rawFinishReason = delta.stop_reason.trim();
+            finishReason = rawFinishReason;
             sawDone = true;
           }
           const usage = parsed.usage as Record<string, unknown> | undefined;
@@ -1198,6 +1306,7 @@ async function streamAnthropic(
       if (callbacks.signal.aborted) throw err;
       if (err instanceof LlmApiError) throw err;
 
+      const errMsg = err instanceof Error ? err.message : String(err);
       const { calls } = finalizeToolCalls(true);
       if (calls.length > 0) {
         callbacks.onStatus?.(null);
@@ -1206,6 +1315,10 @@ async function streamAnthropic(
           thinking,
           toolCalls: calls,
           finishReason: 'tool_calls',
+          rawFinishReason,
+          sawDone: false,
+          stopDetail: `Stream ended after tool calls: ${errMsg}`,
+          providerLabel: 'Anthropic',
           hadThinking: thinking.length > 0,
           promptTokens,
           completionTokens,
@@ -1218,6 +1331,10 @@ async function streamAnthropic(
           thinking,
           toolCalls: [],
           finishReason: 'interrupted',
+          rawFinishReason,
+          sawDone: false,
+          stopDetail: errMsg,
+          providerLabel: 'Anthropic',
           hadThinking: thinking.length > 0,
           promptTokens,
           completionTokens,
@@ -1236,6 +1353,16 @@ async function streamAnthropic(
       throw err;
     }
 
+    if (transientSseRetry) {
+      transientAttempt++;
+      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+      callbacks.onStatus?.(
+        `Anthropic stream interrupted — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+      );
+      await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
+      continue;
+    }
+
     const requireValidJson = !sawDone || finishReason === 'length';
     const { calls: toolCalls, hadCorrupt } = finalizeToolCalls(requireValidJson);
 
@@ -1244,6 +1371,11 @@ async function streamAnthropic(
         finishReason = 'tool_calls';
       } else if (text.length > 0 || thinking.length > 0 || hadCorrupt) {
         finishReason = 'interrupted';
+        stopDetail =
+          stopDetail ??
+          (hadCorrupt
+            ? 'Stream closed with truncated tool input JSON'
+            : 'Stream closed before message_stop / stop_reason');
       } else if (transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
         const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
@@ -1261,6 +1393,7 @@ async function streamAnthropic(
       }
     } else if (hadCorrupt && toolCalls.length === 0 && finishReason !== 'length') {
       finishReason = 'interrupted';
+      stopDetail = stopDetail ?? 'Tool input JSON was truncated or malformed';
     }
 
     callbacks.onStatus?.(null);
@@ -1269,6 +1402,10 @@ async function streamAnthropic(
       thinking,
       toolCalls,
       finishReason,
+      rawFinishReason,
+      sawDone,
+      stopDetail,
+      providerLabel: 'Anthropic',
       hadThinking: thinking.length > 0,
       promptTokens,
       completionTokens,

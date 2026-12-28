@@ -44,6 +44,32 @@ export interface ApprovalRequestEvent {
   diff?: string;
 }
 
+export type TurnStopReason =
+  | 'completed'
+  | 'no_tool_calls'
+  | 'length_limit'
+  | 'interrupted'
+  | 'incomplete_tool_call'
+  | 'content_filter'
+  | 'empty_response'
+  | 'max_iterations'
+  | 'cancelled'
+  | 'error'
+  | 'unknown';
+
+export interface TurnStopInfo {
+  reason: TurnStopReason;
+  finishReason?: string;
+  rawFinishReason?: string;
+  sawDone?: boolean;
+  detail?: string;
+  steps: number;
+  toolCalls: number;
+  continuations: number;
+  emptyRetries: number;
+  provider?: string;
+}
+
 export type AgentEvent =
   | {
       type: 'turn/started';
@@ -137,6 +163,7 @@ export type AgentEvent =
       turnId: string;
       status: 'success' | 'cancelled' | 'error';
       error?: string;
+      stopInfo?: TurnStopInfo;
       timestamp: string;
     };
 

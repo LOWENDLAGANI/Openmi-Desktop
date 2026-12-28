@@ -165,6 +165,7 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
               status: event.status,
               statusMessage: null,
               error: event.error,
+              stopInfo: event.stopInfo,
               items: turn.items.map((item) =>
                 item.status === 'running'
                   ? { ...item, status: event.status === 'error' ? 'error' : 'done' }

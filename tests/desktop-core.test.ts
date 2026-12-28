@@ -1410,5 +1410,248 @@ test('OpenmiAgentEngine: switching PathGuard mode to trusted auto-approves pendi
   }
 });
 
+test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_function_call retry, content_filter, and exhausted continuations', async () => {
+  let reqIndex = 0;
+  let scenario: 'tool_then_stop' | 'malformed_then_stop' | 'content_filter' | 'exhaust_length' = 'tool_then_stop';
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      req.resume();
+      req.on('end', () => {
+        reqIndex++;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        if (scenario === 'tool_then_stop') {
+          if (reqIndex === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      content: 'Checking directory.',
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_ls_1',
+                          type: 'function',
+                          function: { name: 'list_dir', arguments: '{"path":"."}' },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'Let me check more files next.' }, finish_reason: null }],
+            })}\n\n`
+          );
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        if (scenario === 'malformed_then_stop') {
+          if (reqIndex === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: 'Calling tool...' }, finish_reason: 'malformed_function_call' }],
+              })}\n\n`
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'Recovered after malformed call.' }, finish_reason: 'stop' }],
+            })}\n\n`
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        if (scenario === 'content_filter') {
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'Partial output' }, finish_reason: 'content_filter' }],
+            })}\n\n`
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        // exhaust_length: always returns length with no tool calls
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: `Chunk ${reqIndex}` }, finish_reason: 'length' }],
+          })}\n\n`
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+
+  const userDataDir = makeTempDir('engine-stop-data');
+  const configDir = makeTempDir('engine-stop-cfg');
+  const workspace = makeTempDir('engine-stop-ws');
+  fs.writeFileSync(path.join(workspace, 'hello.txt'), 'hi', 'utf8');
+
+  try {
+    const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+    const cfg = configStore.load();
+    cfg.activeSource = 'byok';
+    cfg.activeProvider = 'custom';
+    cfg.activeModel = 'test-model';
+    cfg.providers.custom = {
+      ...cfg.providers.custom,
+      name: 'MockProvider',
+      enabled: true,
+      apiKey: 'sk-test',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      defaultModel: 'test-model',
+      models: ['test-model'],
+    };
+    configStore.save(cfg);
+
+    const cloudClient = new OpenmiCloudClient(configStore);
+    const sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
+    const checkpoints = new CheckpointManager(userDataDir);
+    const mcpManager = new McpManager();
+
+    const runScenario = async (
+      nextScenario: typeof scenario,
+      sessionId: string
+    ): Promise<Extract<AgentEvent, { type: 'turn/completed' }>> => {
+      scenario = nextScenario;
+      reqIndex = 0;
+      const emitted: AgentEvent[] = [];
+      let resolveDone!: (ev: Extract<AgentEvent, { type: 'turn/completed' }>) => void;
+      const donePromise = new Promise<Extract<AgentEvent, { type: 'turn/completed' }>>((r) => {
+        resolveDone = r;
+      });
+      const engine = new OpenmiAgentEngine(
+        configStore,
+        cloudClient,
+        sessionStore,
+        checkpoints,
+        mcpManager,
+        (ev) => {
+          emitted.push(ev);
+          if (ev.type === 'turn/completed') resolveDone(ev);
+        }
+      );
+      engine.openWorkspace(workspace, 'trusted');
+      await engine.startTurn({ sessionId, prompt: 'Test prompt' });
+      return donePromise;
+    };
+
+    const stopEv = await runScenario('tool_then_stop', 'ses_stop_1');
+    assert.equal(stopEv.status, 'success');
+    assert.equal(stopEv.stopInfo?.reason, 'no_tool_calls');
+    assert.equal(stopEv.stopInfo?.rawFinishReason, 'stop');
+    assert.equal(stopEv.stopInfo?.sawDone, true);
+    assert.equal(stopEv.stopInfo?.steps, 2);
+    assert.equal(stopEv.stopInfo?.toolCalls, 1);
+    assert.equal(stopEv.stopInfo?.provider, 'Custom OpenAI-Compatible');
+
+    const malformedEv = await runScenario('malformed_then_stop', 'ses_stop_2');
+    assert.equal(malformedEv.status, 'success');
+    assert.equal(malformedEv.stopInfo?.continuations, 1);
+    assert.equal(malformedEv.stopInfo?.steps, 2);
+
+    const filterEv = await runScenario('content_filter', 'ses_stop_3');
+    assert.equal(filterEv.status, 'success');
+    assert.equal(filterEv.stopInfo?.reason, 'content_filter');
+    assert.equal(filterEv.stopInfo?.finishReason, 'content_filter');
+
+    const lengthEv = await runScenario('exhaust_length', 'ses_stop_4');
+    assert.equal(lengthEv.status, 'error');
+    assert.equal(lengthEv.stopInfo?.reason, 'length_limit');
+    assert.equal(lengthEv.stopInfo?.continuations, 12);
+    assert.match(lengthEv.error ?? '', /12 automatic continuations/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('LLM Streaming (BYOK): surfaces mid-stream SSE error details as interrupted', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Working...' }, finish_reason: null }] })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            error: { code: 'upstream_timeout', message: 'Upstream provider timed out mid-stream' },
+          })}\n\n`
+        );
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const userDataDir = makeTempDir('llm-sse-err-data');
+  const configDir = makeTempDir('llm-sse-err-cfg');
+  try {
+    const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+    const cloudClient = new OpenmiCloudClient(configStore);
+    const result = await streamLlmStep({
+      source: 'byok',
+      model: 'test-model',
+      provider: {
+        id: 'custom',
+        name: 'MockOpenAI',
+        enabled: true,
+        apiKey: 'sk-test',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        defaultModel: 'test-model',
+        models: ['test-model'],
+      },
+      cloudClient,
+      messages: [{ role: 'user', content: 'hi' }],
+      includeTools: false,
+      retryDelayUnitMs: 1,
+      callbacks: {
+        signal: new AbortController().signal,
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+      },
+    });
+    assert.equal(result.finishReason, 'interrupted');
+    assert.match(result.stopDetail ?? '', /upstream_timeout/);
+    assert.equal(result.providerLabel, 'MockOpenAI');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
 
 

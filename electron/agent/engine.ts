@@ -7,6 +7,7 @@ import type {
   CheckpointRecord,
   PermissionMode,
   SessionRecord,
+  TurnStopInfo,
   WorkspaceInfo,
 } from './types';
 import { CheckpointManager } from './checkpoints';
@@ -420,26 +421,49 @@ export class OpenmiAgentEngine {
     let iteration = 0;
     let continuations = 0;
     let emptyRetries = 0;
+    let totalToolCalls = 0;
+    let totalContinuations = 0;
+    let totalEmptyRetries = 0;
     let ranAnyTool = false;
     let lastFailSignature: string | null = null;
     let consecutiveFailCount = 0;
     let overflowRetried = false;
+    const providerLabel = source === 'cloud' ? 'Openmi Cloud' : provider?.name || providerId;
+
+    const buildStopInfo = (
+      overrides: Partial<TurnStopInfo> & Pick<TurnStopInfo, 'reason'>
+    ): TurnStopInfo => ({
+      steps: iteration,
+      toolCalls: totalToolCalls,
+      continuations: totalContinuations,
+      emptyRetries: totalEmptyRetries,
+      provider: providerLabel,
+      ...overrides,
+    });
 
     try {
       while (true) {
         if (maxIterations != null && iteration >= maxIterations) {
-          this.finishTurn(turn, 'error', `Agent reached the iteration limit (${maxIterations}).`);
+          this.finishTurn(
+            turn,
+            'error',
+            `Agent reached the iteration limit (${maxIterations}).`,
+            buildStopInfo({
+              reason: 'max_iterations',
+              detail: `Reached iteration limit (${maxIterations})`,
+            })
+          );
           return;
         }
         iteration++;
 
         if (turn.abortController.signal.aborted || turn.finished) {
-          this.finishTurn(turn, 'cancelled');
+          this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
           return;
         }
         await this.waitIfPaused(turn, history);
         if (turn.abortController.signal.aborted || turn.finished) {
-          this.finishTurn(turn, 'cancelled');
+          this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
           return;
         }
 
@@ -631,26 +655,74 @@ export class OpenmiAgentEngine {
         // No tool calls -> check auto-continuation / empty-response retry before completing
         if (stepResult.toolCalls.length === 0) {
           const reason = stepResult.finishReason.toLowerCase();
-          const isLengthCutoff = reason === 'length' || reason === 'max_tokens';
-          const isInterrupted = reason === 'interrupted';
+          const isLengthCutoff =
+            reason === 'length' || reason === 'max_tokens' || reason === 'model_context_window_exceeded';
+          const isInterrupted = reason === 'interrupted' || reason === 'pause_turn';
           const isIncompleteToolCall =
-            reason === 'tool_calls' || reason === 'tool_use' || reason === 'function_call';
+            reason === 'tool_calls' ||
+            reason === 'tool_use' ||
+            reason === 'function_call' ||
+            reason === 'malformed_function_call' ||
+            reason === 'unexpected_tool_call';
+          const isContentFilter =
+            reason === 'content_filter' ||
+            reason === 'safety' ||
+            reason === 'recitation' ||
+            reason === 'refusal' ||
+            reason === 'blocklist' ||
+            reason === 'prohibited_content' ||
+            reason === 'spii';
+          const isNormalStop =
+            reason === 'stop' || reason === 'end_turn' || reason === 'complete' || reason === 'completed';
 
           if ((isLengthCutoff || isInterrupted || isIncompleteToolCall) && continuations < MAX_CONTINUATIONS) {
             continuations++;
+            totalContinuations++;
             const continuePrompt = isLengthCutoff
               ? 'Your previous response or tool call was cut off because it reached the output token limit. Continue right where you left off (split large files into smaller edits if needed) and complete the remaining steps.'
               : isIncompleteToolCall
-                ? 'Your previous tool call was incomplete or cut off before its arguments finished streaming. Retry the tool call (split large writes into smaller edits if needed) and continue.'
-                : 'Your previous response was interrupted mid-stream by a slow provider timeout. Continue right where you left off and complete the remaining steps.';
+                ? 'Your previous tool call was incomplete or malformed before its arguments finished streaming. Retry the tool call (split large writes into smaller edits if needed) and continue.'
+                : 'Your previous response was interrupted mid-stream. Continue right where you left off and complete the remaining steps.';
+            const statusReason = isLengthCutoff
+              ? `Hit output limit (${stepResult.finishReason})`
+              : isIncompleteToolCall
+                ? `Incomplete tool call (${stepResult.finishReason})`
+                : stepResult.stopDetail || `Response interrupted (${stepResult.finishReason})`;
             this.emitForTurn(turn, {
               type: 'turn/status',
               sessionId: turn.sessionId,
               turnId: turn.turnId,
-              message: `Response interrupted — continuing automatically (${continuations}/${MAX_CONTINUATIONS})…`,
+              message: `${statusReason} — continuing automatically (${continuations}/${MAX_CONTINUATIONS})…`,
             });
             history.push({ role: 'user', content: continuePrompt });
             continue;
+          }
+
+          if (isLengthCutoff || isInterrupted || isIncompleteToolCall) {
+            const stopReason = isLengthCutoff
+              ? 'length_limit'
+              : isIncompleteToolCall
+                ? 'incomplete_tool_call'
+                : 'interrupted';
+            const detail =
+              stepResult.stopDetail ||
+              `Exhausted ${MAX_CONTINUATIONS} automatic continuations (finish_reason="${stepResult.finishReason}")`;
+            this.finishTurn(
+              turn,
+              'error',
+              `Stopped after ${MAX_CONTINUATIONS} automatic continuations (${stepResult.finishReason})${
+                stepResult.stopDetail ? `: ${stepResult.stopDetail}` : ''
+              }. Send a follow-up message to continue.`,
+              buildStopInfo({
+                reason: stopReason,
+                finishReason: stepResult.finishReason,
+                rawFinishReason: stepResult.rawFinishReason,
+                sawDone: stepResult.sawDone,
+                detail,
+                provider: stepResult.providerLabel || providerLabel,
+              })
+            );
+            return;
           }
 
           if (
@@ -659,11 +731,12 @@ export class OpenmiAgentEngine {
             emptyRetries < MAX_EMPTY_RETRIES
           ) {
             emptyRetries++;
+            totalEmptyRetries++;
             this.emitForTurn(turn, {
               type: 'turn/status',
               sessionId: turn.sessionId,
               turnId: turn.turnId,
-              message: `Empty provider response — retrying (${emptyRetries}/${MAX_EMPTY_RETRIES})…`,
+              message: `Empty provider response (${stepResult.finishReason}) — retrying (${emptyRetries}/${MAX_EMPTY_RETRIES})…`,
             });
             history.push({
               role: 'user',
@@ -677,30 +750,101 @@ export class OpenmiAgentEngine {
             this.finishTurn(
               turn,
               'error',
-              'The provider stopped responding after running tools. Send a follow-up message to continue.'
+              `The provider stopped responding after running tools (finish_reason: ${stepResult.finishReason}, ${emptyRetries} empty retries). Send a follow-up message to continue.`,
+              buildStopInfo({
+                reason: 'empty_response',
+                finishReason: stepResult.finishReason,
+                rawFinishReason: stepResult.rawFinishReason,
+                sawDone: stepResult.sawDone,
+                detail:
+                  stepResult.stopDetail ||
+                  `Empty response after ${emptyRetries} retries (finish_reason="${stepResult.finishReason}")`,
+                provider: stepResult.providerLabel || providerLabel,
+              })
             );
             return;
           }
 
-          this.finishTurn(turn, 'success');
+          if (isContentFilter) {
+            this.finishTurn(
+              turn,
+              'success',
+              undefined,
+              buildStopInfo({
+                reason: 'content_filter',
+                finishReason: stepResult.finishReason,
+                rawFinishReason: stepResult.rawFinishReason,
+                sawDone: stepResult.sawDone,
+                detail:
+                  stepResult.stopDetail ||
+                  `Provider halted output with finish_reason="${stepResult.finishReason}"`,
+                provider: stepResult.providerLabel || providerLabel,
+              })
+            );
+            return;
+          }
+
+          if (!isNormalStop) {
+            this.finishTurn(
+              turn,
+              'success',
+              undefined,
+              buildStopInfo({
+                reason: 'unknown',
+                finishReason: stepResult.finishReason,
+                rawFinishReason: stepResult.rawFinishReason,
+                sawDone: stepResult.sawDone,
+                detail:
+                  stepResult.stopDetail ||
+                  `Provider ended step with finish_reason="${stepResult.finishReason}" and no tool calls`,
+                provider: stepResult.providerLabel || providerLabel,
+              })
+            );
+            return;
+          }
+
+          const stopDetail = stepResult.stopDetail
+            ? stepResult.stopDetail
+            : stepResult.rawFinishReason
+              ? ranAnyTool
+                ? `Model ended turn with finish_reason="${stepResult.rawFinishReason}" and no tool calls`
+                : `Model finished with finish_reason="${stepResult.rawFinishReason}"`
+              : stepResult.sawDone
+                ? 'Provider sent done without finish_reason and no tool calls'
+                : 'Stream ended without finish_reason and no tool calls';
+
+          this.finishTurn(
+            turn,
+            'success',
+            undefined,
+            buildStopInfo({
+              reason: ranAnyTool ? 'no_tool_calls' : 'completed',
+              finishReason: stepResult.finishReason,
+              rawFinishReason: stepResult.rawFinishReason,
+              sawDone: stepResult.sawDone,
+              detail: stopDetail,
+              provider: stepResult.providerLabel || providerLabel,
+            })
+          );
           return;
         }
 
         continuations = 0;
         emptyRetries = 0;
         ranAnyTool = true;
+        totalToolCalls += stepResult.toolCalls.length;
 
         // Execute each requested tool call sequentially
         for (const tc of stepResult.toolCalls) {
           if (turn.abortController.signal.aborted || turn.finished) {
             this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
-            this.finishTurn(turn, 'cancelled');
+            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
             return;
           }
           await this.waitIfPaused(turn, history);
           if (turn.abortController.signal.aborted || turn.finished) {
             this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
-            this.finishTurn(turn, 'cancelled');
+            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
             return;
           }
 
@@ -901,7 +1045,7 @@ export class OpenmiAgentEngine {
 
           if (turn.abortController.signal.aborted || turn.finished) {
             this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
-            this.finishTurn(turn, 'cancelled');
+            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
             return;
           }
         }
@@ -909,15 +1053,28 @@ export class OpenmiAgentEngine {
     } catch (err) {
       this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
       if (turn.abortController.signal.aborted || turn.finished) {
-        this.finishTurn(turn, 'cancelled');
+        this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      this.finishTurn(turn, 'error', message);
+      this.finishTurn(
+        turn,
+        'error',
+        message,
+        buildStopInfo({
+          reason: 'error',
+          detail: message,
+        })
+      );
     }
   }
 
-  private finishTurn(turn: ActiveTurnState, status: 'success' | 'cancelled' | 'error', error?: string): void {
+  private finishTurn(
+    turn: ActiveTurnState,
+    status: 'success' | 'cancelled' | 'error',
+    error?: string,
+    stopInfo?: TurnStopInfo
+  ): void {
     if (turn.finished) return;
     turn.finished = true;
     if (this.activeTurn?.turnId === turn.turnId) {
@@ -929,6 +1086,7 @@ export class OpenmiAgentEngine {
       turnId: turn.turnId,
       status,
       error,
+      stopInfo,
       timestamp: new Date().toISOString(),
     });
   }
