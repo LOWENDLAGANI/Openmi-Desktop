@@ -9,6 +9,7 @@ import type {
   ByokProviderId,
   OpenmiConfig,
   PermissionMode,
+  ReasoningEffort,
   RemoteControlConfig,
 } from './agent/types';
 import { OPENMI_APP_VERSION, OpenmiCloudClient } from './cloud';
@@ -182,6 +183,7 @@ function registerIpcHandlers(): void {
         model?: string;
         source?: 'cloud' | 'byok';
         providerId?: ByokProviderId;
+        reasoningEffort?: ReasoningEffort;
       }
     ) => {
       return agentEngine.startTurn(params);

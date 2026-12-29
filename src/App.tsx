@@ -290,8 +290,8 @@ export default function App() {
                       cloudModels={openmi.cloudModels}
                       onSend={(p) => void openmi.sendPrompt(p)}
                       onCancel={() => void openmi.cancelRun()}
-                      onSelectModel={(src, model, prov) =>
-                        void openmi.selectModel(src, model, prov)
+                      onSelectModel={(src, model, prov, effort) =>
+                        void openmi.selectModel(src, model, prov, effort)
                       }
                       onChangePermissionMode={(m) => void openmi.changePermissionMode(m)}
                     />

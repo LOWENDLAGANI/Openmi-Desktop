@@ -2144,5 +2144,131 @@ test('filterSidebarSessions: hides empty threads until a prompt/event or active 
   );
 });
 
+test('ConfigStore persists and normalizes reasoningEffort (auto, low, medium, high)', () => {
+  const userDataDir = makeTempDir('cfg-effort-data');
+  const configDir = makeTempDir('cfg-effort-dir');
+  try {
+    const store = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+    const initial = store.load();
+    assert.equal(initial.reasoningEffort, 'auto');
+
+    store.save({ ...initial, reasoningEffort: 'high' });
+    assert.equal(store.load().reasoningEffort, 'high');
+
+    store.save({ ...initial, reasoningEffort: 'medium' });
+    assert.equal(store.load().reasoningEffort, 'medium');
+
+    store.save({ ...initial, reasoningEffort: 'low' });
+    assert.equal(store.load().reasoningEffort, 'low');
+
+    // Invalid value in config.toml falls back to 'auto'
+    const raw = fs
+      .readFileSync(store.configPath, 'utf8')
+      .replace('reasoning_effort = "low"', 'reasoning_effort = "invalid"');
+    fs.writeFileSync(store.configPath, raw, 'utf8');
+    assert.equal(store.load().reasoningEffort, 'auto');
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test('streamLlmStep sends reasoning_effort only when non-auto for cloud and OpenAI-compatible BYOK', async () => {
+  const receivedBodies: Array<{ path: string; body: Record<string, unknown> }> = [];
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+    receivedBodies.push({ path: req.url ?? '', body });
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (req.url?.includes('/functions/v1/chat')) {
+      res.write(`data: ${JSON.stringify({ type: 'text_delta', text: 'ok' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'done', finish_reason: 'stop' })}\n\n`);
+    } else {
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }],
+        })}\n\n`
+      );
+      res.write('data: [DONE]\n\n');
+    }
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const userDataDir = makeTempDir('llm-effort-data');
+  const configDir = makeTempDir('llm-effort-cfg');
+  try {
+    const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
+    configStore.saveCloudSession({
+      accessToken: 'tok-test',
+      refreshToken: 'ref-test',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cloudClient = new OpenmiCloudClient(configStore);
+    const noopCallbacks = {
+      signal: new AbortController().signal,
+      onThinkingDelta: () => {},
+      onTextDelta: () => {},
+    };
+
+    // Cloud: auto omits reasoning_effort
+    await streamLlmStep({
+      source: 'cloud',
+      model: 'cloud-model',
+      cloudClient,
+      cloudBaseUrl: `http://127.0.0.1:${port}`,
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoningEffort: 'auto',
+      includeTools: false,
+      callbacks: noopCallbacks,
+    });
+    // Cloud: high includes reasoning_effort: "high"
+    await streamLlmStep({
+      source: 'cloud',
+      model: 'cloud-model',
+      cloudClient,
+      cloudBaseUrl: `http://127.0.0.1:${port}`,
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoningEffort: 'high',
+      includeTools: false,
+      callbacks: noopCallbacks,
+    });
+    // BYOK OpenAI-compatible: medium includes reasoning_effort: "medium"
+    await streamLlmStep({
+      source: 'byok',
+      model: 'o4-mini',
+      provider: {
+        id: 'openai',
+        name: 'MockOpenAI',
+        enabled: true,
+        apiKey: 'sk-test',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        defaultModel: 'o4-mini',
+        models: ['o4-mini'],
+      },
+      cloudClient,
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoningEffort: 'medium',
+      includeTools: false,
+      callbacks: noopCallbacks,
+    });
+
+    assert.equal(receivedBodies.length, 3);
+    assert.equal('reasoning_effort' in receivedBodies[0].body, false);
+    assert.equal(receivedBodies[1].body.reasoning_effort, 'high');
+    assert.equal(receivedBodies[2].body.reasoning_effort, 'medium');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
 
 

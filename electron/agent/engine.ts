@@ -1,15 +1,17 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type {
-  AgentEvent,
-  ApprovalRequestEvent,
-  ByokProviderId,
-  CheckpointRecord,
-  PermissionMode,
-  SessionRecord,
-  TaskCompletionStatus,
-  TurnStopInfo,
-  WorkspaceInfo,
+import {
+  normalizeReasoningEffort,
+  type AgentEvent,
+  type ApprovalRequestEvent,
+  type ByokProviderId,
+  type CheckpointRecord,
+  type PermissionMode,
+  type ReasoningEffort,
+  type SessionRecord,
+  type TaskCompletionStatus,
+  type TurnStopInfo,
+  type WorkspaceInfo,
 } from './types';
 import { CheckpointManager } from './checkpoints';
 import {
@@ -130,6 +132,7 @@ export class OpenmiAgentEngine {
     model?: string;
     source?: 'cloud' | 'byok';
     providerId?: ByokProviderId;
+    reasoningEffort?: ReasoningEffort;
     maxIterations?: number | null;
   }): Promise<{ turnId: string }> {
     if (!this.guard) {
@@ -143,6 +146,7 @@ export class OpenmiAgentEngine {
     const source = params.source ?? cfg.activeSource;
     const providerId = params.providerId ?? cfg.activeProvider;
     const model = params.model?.trim() || cfg.activeModel || 'openmi-default';
+    const reasoningEffort = normalizeReasoningEffort(params.reasoningEffort ?? cfg.reasoningEffort);
     const turnId = `turn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const abortController = new AbortController();
 
@@ -172,7 +176,15 @@ export class OpenmiAgentEngine {
     });
 
     // Run agent loop asynchronously so invoke returns turnId immediately
-    void this.runAgentLoop(turnState, params.prompt, source, providerId, model, params.maxIterations ?? null);
+    void this.runAgentLoop(
+      turnState,
+      params.prompt,
+      source,
+      providerId,
+      model,
+      reasoningEffort,
+      params.maxIterations ?? null
+    );
 
     return { turnId };
   }
@@ -360,6 +372,7 @@ export class OpenmiAgentEngine {
     source: 'cloud' | 'byok',
     providerId: ByokProviderId,
     model: string,
+    reasoningEffort: ReasoningEffort,
     maxIterations: number | null
   ): Promise<void> {
     const guard = this.guard!;
@@ -513,6 +526,7 @@ export class OpenmiAgentEngine {
             provider,
             cloudClient: this.cloudClient,
             messages: history,
+            reasoningEffort,
             extraTools: this.mcpManager.getToolDefinitions(),
             callbacks: {
               signal: turn.abortController.signal,

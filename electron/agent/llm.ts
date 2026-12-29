@@ -1,4 +1,4 @@
-import type { ByokProviderConfig } from './types';
+import { normalizeReasoningEffort, type ByokProviderConfig, type ReasoningEffort } from './types';
 import {
   OPENMI_APP_VERSION,
   OPENMI_PUBLISHABLE_KEY,
@@ -319,6 +319,7 @@ export async function streamLlmStep(options: {
   provider?: ByokProviderConfig;
   cloudClient: OpenmiCloudClient;
   messages: LlmMessage[];
+  reasoningEffort?: ReasoningEffort;
   extraTools?: ToolDefinition[];
   includeTools?: boolean;
   callbacks: StreamCallbacks;
@@ -330,6 +331,7 @@ export async function streamLlmStep(options: {
 }): Promise<StreamTurnResult> {
   const allTools: ToolDefinition[] =
     options.includeTools === false ? [] : [...AGENT_TOOLS, ...(options.extraTools ?? [])];
+  const reasoningEffort = normalizeReasoningEffort(options.reasoningEffort);
   const idleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const headersTimeoutMs = options.fetchHeadersTimeoutMs ?? DEFAULT_FETCH_HEADERS_TIMEOUT_MS;
   const retryDelayUnitMs = options.retryDelayUnitMs ?? DEFAULT_RETRY_DELAY_UNIT_MS;
@@ -344,6 +346,7 @@ export async function streamLlmStep(options: {
       options.callbacks,
       {
         baseUrl: options.cloudBaseUrl ?? OPENMI_SUPABASE_URL,
+        reasoningEffort,
         idleTimeoutMs,
         headersTimeoutMs,
         retryDelayUnitMs,
@@ -365,6 +368,7 @@ export async function streamLlmStep(options: {
 
   if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
     return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks, {
+      reasoningEffort,
       idleTimeoutMs,
       headersTimeoutMs,
       retryDelayUnitMs,
@@ -372,6 +376,7 @@ export async function streamLlmStep(options: {
     });
   }
   return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks, {
+    reasoningEffort,
     idleTimeoutMs,
     headersTimeoutMs,
     retryDelayUnitMs,
@@ -392,6 +397,7 @@ async function streamOpenmiCloud(
   callbacks: StreamCallbacks,
   opts: {
     baseUrl: string;
+    reasoningEffort: ReasoningEffort;
     idleTimeoutMs: number;
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
@@ -457,6 +463,7 @@ async function streamOpenmiCloud(
           headers,
           body: JSON.stringify({
             model,
+            ...(opts.reasoningEffort !== 'auto' ? { reasoning_effort: opts.reasoningEffort } : {}),
             messages,
             ...(tools.length > 0 ? { tools } : {}),
           }),
@@ -730,6 +737,7 @@ async function streamOpenAiCompatible(
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
   opts: {
+    reasoningEffort: ReasoningEffort;
     idleTimeoutMs: number;
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
@@ -810,6 +818,7 @@ async function streamOpenAiCompatible(
           headers,
           body: JSON.stringify({
             model,
+            ...(opts.reasoningEffort !== 'auto' ? { reasoning_effort: opts.reasoningEffort } : {}),
             messages,
             ...(tools.length > 0 ? { tools } : {}),
             stream: true,
@@ -1130,6 +1139,7 @@ async function streamAnthropic(
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
   opts: {
+    reasoningEffort: ReasoningEffort;
     idleTimeoutMs: number;
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
@@ -1148,6 +1158,15 @@ async function streamAnthropic(
     description: t.function.description,
     input_schema: t.function.parameters,
   }));
+  const thinkingBudgetTokens =
+    opts.reasoningEffort === 'low'
+      ? 2048
+      : opts.reasoningEffort === 'medium'
+        ? 6144
+        : opts.reasoningEffort === 'high'
+          ? 16384
+          : null;
+  const maxTokens = thinkingBudgetTokens ? Math.max(8192, thinkingBudgetTokens + 8192) : 8192;
 
   let transientAttempt = 0;
 
@@ -1197,8 +1216,11 @@ async function streamAnthropic(
           },
           body: JSON.stringify({
             model,
-            max_tokens: 8192,
+            max_tokens: maxTokens,
             system: systemMsg || undefined,
+            ...(thinkingBudgetTokens
+              ? { thinking: { type: 'enabled', budget_tokens: thinkingBudgetTokens } }
+              : {}),
             messages: anthropicMessages,
             ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
             stream: true,

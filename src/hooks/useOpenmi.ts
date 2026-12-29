@@ -12,12 +12,14 @@ import type {
   FeedTurn,
   OpenmiConfig,
   PermissionMode,
+  ReasoningEffort,
   RemoteStatus,
   SessionSummary,
   UpdaterState,
   VersionGateResult,
   WorkspaceInfo,
 } from '../types/openmi';
+import { normalizeReasoningEffort } from '../types/openmi';
 import { formatDesktopUiError } from '../lib/errorFormat';
 
 export interface ActiveTurnSummary {
@@ -516,13 +518,22 @@ export function useOpenmi() {
   }, []);
 
   const selectModel = useCallback(
-    async (source: 'cloud' | 'byok', model: string, providerId?: ByokProviderId) => {
+    async (
+      source: 'cloud' | 'byok',
+      model: string,
+      providerId?: ByokProviderId,
+      reasoningEffort?: ReasoningEffort
+    ) => {
       if (!config) return;
       const next: OpenmiConfig = {
         ...config,
         activeSource: source,
         activeModel: model,
         activeProvider: providerId ?? config.activeProvider,
+        reasoningEffort:
+          reasoningEffort !== undefined
+            ? normalizeReasoningEffort(reasoningEffort)
+            : normalizeReasoningEffort(config.reasoningEffort),
       };
       await updateConfig(next);
     },
@@ -595,6 +606,7 @@ export function useOpenmi() {
           model: config?.activeModel,
           source: config?.activeSource,
           providerId: config?.activeProvider,
+          reasoningEffort: config?.reasoningEffort,
         });
         await refreshSessions();
       } catch (err) {

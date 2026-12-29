@@ -4,17 +4,22 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronRight,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Square,
 } from 'lucide-react';
-import type {
-  ByokProviderId,
-  CloudModel,
-  OpenmiConfig,
-  PermissionMode,
-  WorkspaceInfo,
+import {
+  REASONING_EFFORT_OPTIONS,
+  getReasoningEffortOption,
+  normalizeReasoningEffort,
+  type ByokProviderId,
+  type CloudModel,
+  type OpenmiConfig,
+  type PermissionMode,
+  type ReasoningEffort,
+  type WorkspaceInfo,
 } from '../types/openmi';
 import { SPRING_SNAPPY } from '../lib/motion';
 
@@ -27,7 +32,12 @@ interface PromptBarProps {
   cloudModels: CloudModel[];
   onSend: (prompt: string) => void;
   onCancel: () => void;
-  onSelectModel: (source: 'cloud' | 'byok', model: string, providerId?: ByokProviderId) => void;
+  onSelectModel: (
+    source: 'cloud' | 'byok',
+    model: string,
+    providerId?: ByokProviderId,
+    reasoningEffort?: ReasoningEffort
+  ) => void;
   onChangePermissionMode: (mode: PermissionMode) => void;
 }
 
@@ -71,6 +81,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 }) => {
   const [value, setValue] = useState('');
   const [openMenu, setOpenMenu] = useState<'model' | 'mode' | null>(null);
+  const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -78,6 +89,9 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     workspace?.permissionMode ?? config?.defaultPermissionMode ?? 'ask';
   const activeModeInfo = MODES.find((m) => m.id === activeMode) ?? MODES[1];
   const ActiveModeIcon = activeModeInfo.icon;
+
+  const activeReasoningEffort = normalizeReasoningEffort(config?.reasoningEffort);
+  const activeReasoningOption = getReasoningEffortOption(activeReasoningEffort);
 
   const activeModelDisplay = (() => {
     if (!config) return '';
@@ -99,6 +113,13 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [value]);
+
+  // Reset expanded thinking panel whenever the model popover closes
+  useEffect(() => {
+    if (openMenu !== 'model') {
+      setExpandedModelKey(null);
+    }
+  }, [openMenu]);
 
   // Close popovers on outside click or Escape
   useEffect(() => {
@@ -143,6 +164,112 @@ export const PromptBar: React.FC<PromptBarProps> = ({
         ? 'Agent is working… Pause to redirect or Stop to cancel'
         : 'Ask Openmi anything… (/undo, /clear)';
 
+  const renderModelRow = (opts: {
+    rowKey: string;
+    source: 'cloud' | 'byok';
+    modelId: string;
+    displayName: string;
+    providerId?: ByokProviderId;
+    selected: boolean;
+    mono?: boolean;
+  }) => {
+    const isExpanded = expandedModelKey === opts.rowKey;
+    return (
+      <div key={opts.rowKey} className="space-y-0.5">
+        <div
+          className={`flex items-center rounded-lg transition-colors ${
+            opts.selected
+              ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] font-medium'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onSelectModel(opts.source, opts.modelId, opts.providerId);
+              setOpenMenu(null);
+            }}
+            className="flex-1 min-w-0 flex items-center justify-between gap-2 pl-2.5 pr-1.5 py-1.5 text-xs text-left"
+          >
+            <span className={`truncate ${opts.mono ? 'font-mono-code text-[11.5px]' : ''}`}>
+              {opts.displayName}
+            </span>
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              {opts.selected && activeReasoningEffort !== 'auto' && (
+                <span className="text-[10.5px] font-normal text-[var(--text-muted)]">
+                  {activeReasoningOption.shortLabel}
+                </span>
+              )}
+              {opts.selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-label={`Thinking levels for ${opts.displayName}`}
+            aria-expanded={isExpanded}
+            title="Choose thinking level"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpandedModelKey((prev) => (prev === opts.rowKey ? null : opts.rowKey));
+            }}
+            className="shrink-0 w-7 h-7 mr-0.5 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
+          >
+            <ChevronRight
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                isExpanded ? 'rotate-90 text-[var(--text-primary)]' : ''
+              }`}
+            />
+          </button>
+        </div>
+
+        <AnimatePresence initial={false}>
+          {isExpanded && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="overflow-hidden"
+            >
+              <div className="ml-2.5 pl-2 border-l border-[var(--border-subtle)] my-1 space-y-0.5">
+                <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Thinking level
+                </div>
+                {REASONING_EFFORT_OPTIONS.map((opt) => {
+                  const isLevelSelected = opts.selected && activeReasoningEffort === opt.id;
+                  return (
+                    <button
+                      key={`${opts.rowKey}-${opt.id}`}
+                      type="button"
+                      onClick={() => {
+                        onSelectModel(opts.source, opts.modelId, opts.providerId, opt.id);
+                        setOpenMenu(null);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left transition-colors ${
+                        isLevelSelected
+                          ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] font-medium'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] leading-tight">{opt.label}</div>
+                        <div className="text-[10.5px] text-[var(--text-muted)] leading-snug truncate">
+                          {opt.description}
+                        </div>
+                      </div>
+                      {isLevelSelected && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  };
+
   return (
     <div className="px-4 sm:px-6 pb-4 pt-2 bg-[var(--bg-app)] shrink-0">
       <div
@@ -169,9 +296,14 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               <button
                 type="button"
                 onClick={() => setOpenMenu((m) => (m === 'model' ? null : 'model'))}
-                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors max-w-[200px]"
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors max-w-[260px]"
               >
                 <span className="truncate">{activeModelDisplay}</span>
+                {activeReasoningEffort !== 'auto' && (
+                  <span className="shrink-0 text-[11px] font-normal text-[var(--text-muted)]">
+                    · {activeReasoningOption.shortLabel}
+                  </span>
+                )}
                 <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
               </button>
 
@@ -183,33 +315,21 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     exit={{ opacity: 0, y: 4, scale: 0.98 }}
                     transition={SPRING_SNAPPY}
                     style={{ boxShadow: 'var(--shadow-popover)' }}
-                    className="absolute bottom-9 left-0 z-40 w-64 max-h-72 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5"
+                    className="absolute bottom-9 left-0 z-40 w-72 max-h-80 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5"
                   >
                     <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                       Openmi Cloud
                     </div>
-                    {cloudModels.map((m) => {
-                      const selected =
-                        config?.activeSource === 'cloud' && config.activeModel === m.id;
-                      return (
-                        <button
-                          key={`cloud-${m.id}`}
-                          type="button"
-                          onClick={() => {
-                            onSelectModel('cloud', m.id);
-                            setOpenMenu(null);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
-                            selected
-                              ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] font-medium'
-                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
-                          }`}
-                        >
-                          <span className="truncate">{m.displayName}</span>
-                          {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
+                    {cloudModels.map((m) =>
+                      renderModelRow({
+                        rowKey: `cloud-${m.id}`,
+                        source: 'cloud',
+                        modelId: m.id,
+                        displayName: m.displayName,
+                        selected:
+                          config?.activeSource === 'cloud' && config.activeModel === m.id,
+                      })
+                    )}
 
                     {enabledByokProviders.map((prov) => (
                       <div key={prov.id} className="mt-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
@@ -221,30 +341,20 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                           : prov.defaultModel
                             ? [prov.defaultModel]
                             : []
-                        ).map((modelId) => {
-                          const selected =
-                            config?.activeSource === 'byok' &&
-                            config.activeProvider === prov.id &&
-                            config.activeModel === modelId;
-                          return (
-                            <button
-                              key={`${prov.id}-${modelId}`}
-                              type="button"
-                              onClick={() => {
-                                onSelectModel('byok', modelId, prov.id);
-                                setOpenMenu(null);
-                              }}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
-                                selected
-                                  ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] font-medium'
-                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
-                              }`}
-                            >
-                              <span className="truncate font-mono-code text-[11.5px]">{modelId}</span>
-                              {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </button>
-                          );
-                        })}
+                        ).map((modelId) =>
+                          renderModelRow({
+                            rowKey: `${prov.id}-${modelId}`,
+                            source: 'byok',
+                            modelId,
+                            displayName: modelId,
+                            providerId: prov.id,
+                            selected:
+                              config?.activeSource === 'byok' &&
+                              config.activeProvider === prov.id &&
+                              config.activeModel === modelId,
+                            mono: true,
+                          })
+                        )}
                       </div>
                     ))}
                   </motion.div>

@@ -10,6 +10,7 @@ import type {
   CloudProviderInfo,
   OpenmiConfig,
   PermissionMode,
+  ReasoningEffort,
   RemoteControlConfig,
   SessionRecord,
   SessionSummary,
@@ -54,6 +55,7 @@ export interface OpenmiBridge {
     model?: string;
     source?: 'cloud' | 'byok';
     providerId?: ByokProviderId;
+    reasoningEffort?: ReasoningEffort;
   }) => Promise<{ turnId: string }>;
   pauseTurn: (sessionId: string) => Promise<boolean>;
   resumeTurn: (sessionId: string, instruction?: string) => Promise<boolean>;

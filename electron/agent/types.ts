@@ -213,11 +213,68 @@ export interface RemoteControlConfig {
   allowMcpControl: boolean;
 }
 
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
+
+export interface ReasoningEffortOption {
+  id: ReasoningEffort;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const REASONING_EFFORT_OPTIONS: ReasoningEffortOption[] = [
+  {
+    id: 'auto',
+    label: 'Auto',
+    shortLabel: 'Auto',
+    description: "Use the model's default thinking depth",
+  },
+  {
+    id: 'low',
+    label: 'Low',
+    shortLabel: 'Low',
+    description: 'Fast responses with light thinking',
+  },
+  {
+    id: 'medium',
+    label: 'Medium',
+    shortLabel: 'Med',
+    description: 'Balanced speed and thinking depth',
+  },
+  {
+    id: 'high',
+    label: 'High',
+    shortLabel: 'High',
+    description: 'Deep step-by-step reasoning for hard tasks',
+  },
+];
+
+export function normalizeReasoningEffort(raw: unknown): ReasoningEffort {
+  if (typeof raw !== 'string') return 'auto';
+  switch (raw.trim().toLowerCase()) {
+    case 'low':
+      return 'low';
+    case 'medium':
+    case 'med':
+      return 'medium';
+    case 'high':
+      return 'high';
+    default:
+      return 'auto';
+  }
+}
+
+export function getReasoningEffortOption(raw: unknown): ReasoningEffortOption {
+  const norm = normalizeReasoningEffort(raw);
+  return REASONING_EFFORT_OPTIONS.find((opt) => opt.id === norm) ?? REASONING_EFFORT_OPTIONS[0];
+}
+
 export interface OpenmiConfig {
   setupCompleted: boolean;
   activeSource: 'cloud' | 'byok';
   activeProvider: ByokProviderId;
   activeModel: string;
+  reasoningEffort: ReasoningEffort;
   defaultPermissionMode: PermissionMode;
   recentWorkspaces: string[];
   providers: Record<ByokProviderId, ByokProviderConfig>;

@@ -1,5 +1,10 @@
 import type { OpenmiBridge, CloudAuthState, CloudAuthUpdateEvent } from '../../electron/preload';
 import type { McpServerStatus } from '../../electron/agent/mcp';
+import {
+  REASONING_EFFORT_OPTIONS,
+  getReasoningEffortOption,
+  normalizeReasoningEffort,
+} from '../../electron/agent/types';
 import type {
   ActionItemType,
   AgentEvent,
@@ -14,6 +19,8 @@ import type {
   McpServerConfig,
   OpenmiConfig,
   PermissionMode,
+  ReasoningEffort,
+  ReasoningEffortOption,
   RemoteControlConfig,
   SessionRecord,
   SessionSummary,
@@ -24,6 +31,8 @@ import type {
 import type { VersionGateResult } from '../../electron/cloud';
 import type { RemotePairingPayload, RemoteStatus } from '../../electron/remote/types';
 import type { GitHubReleaseInfo, UpdaterState, UpdaterStatus } from '../../electron/updater';
+
+export { REASONING_EFFORT_OPTIONS, getReasoningEffortOption, normalizeReasoningEffort };
 
 export type {
   ActionItemType,
@@ -44,6 +53,8 @@ export type {
   OpenmiBridge,
   OpenmiConfig,
   PermissionMode,
+  ReasoningEffort,
+  ReasoningEffortOption,
   RemoteControlConfig,
   RemotePairingPayload,
   RemoteStatus,

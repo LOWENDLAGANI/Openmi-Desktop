@@ -3,13 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
-import type {
-  ByokProviderConfig,
-  ByokProviderId,
-  CloudSession,
-  McpServerConfig,
-  OpenmiConfig,
-  PermissionMode,
+import {
+  normalizeReasoningEffort,
+  type ByokProviderConfig,
+  type ByokProviderId,
+  type CloudSession,
+  type McpServerConfig,
+  type OpenmiConfig,
+  type PermissionMode,
 } from './agent/types';
 import { SecretBox, type SafeStorageLike } from './cryptoBox';
 
@@ -149,6 +150,9 @@ export class ConfigStore {
         }
         if (typeof appSection.active_model === 'string' && appSection.active_model.trim()) {
           base.activeModel = appSection.active_model.trim();
+        }
+        if (typeof appSection.reasoning_effort === 'string') {
+          base.reasoningEffort = normalizeReasoningEffort(appSection.reasoning_effort);
         }
         if (
           appSection.default_permission_mode === 'read-only' ||
@@ -322,6 +326,7 @@ export class ConfigStore {
         active_source: config.activeSource,
         active_provider: config.activeProvider,
         active_model: config.activeModel,
+        reasoning_effort: normalizeReasoningEffort(config.reasoningEffort),
         default_permission_mode: config.defaultPermissionMode,
         recent_workspaces: config.recentWorkspaces.slice(0, 12),
       },
@@ -370,6 +375,7 @@ export class ConfigStore {
       activeSource: 'cloud',
       activeProvider: 'openai',
       activeModel: '',
+      reasoningEffort: 'auto',
       defaultPermissionMode: 'ask',
       recentWorkspaces: [],
       providers,
