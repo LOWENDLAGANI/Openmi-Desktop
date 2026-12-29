@@ -892,28 +892,15 @@ export class RemoteControlServer {
         const cloudRes = await this.deps.cloudClient.getModels().catch(() => ({ models: [] }));
         const data: Array<Record<string, unknown>> = [];
 
-        if (cloudRes.models.length > 0) {
-          for (const m of cloudRes.models) {
-            data.push({
-              id: m.id,
-              modelID: m.id,
-              providerID: 'openmi',
-              name: m.displayName || m.label || m.id,
-              status: 'active',
-              enabled: true,
-              limit: { context: m.contextWindow || 128_000 },
-              variants: [],
-            });
-          }
-        } else {
+        for (const m of cloudRes.models) {
           data.push({
-            id: 'openmi-default',
-            modelID: 'openmi-default',
+            id: m.id,
+            modelID: m.id,
             providerID: 'openmi',
-            name: 'Openmi Cloud (default)',
+            name: m.displayName || m.label || m.id,
             status: 'active',
             enabled: true,
-            limit: { context: 128_000 },
+            limit: { context: m.contextWindow || 128_000 },
             variants: [],
           });
         }

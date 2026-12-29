@@ -278,6 +278,16 @@ export function useOpenmi() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!config || config.activeSource !== 'cloud' || cloudModels.length === 0) return;
+    const hasMatch = cloudModels.some((m) => m.id === config.activeModel);
+    if (!hasMatch) {
+      const next: OpenmiConfig = { ...config, activeModel: cloudModels[0].id };
+      setConfig(next);
+      void window.openmi.saveConfig(next).catch(() => undefined);
+    }
+  }, [config, cloudModels]);
+
   // Initial load
   useEffect(() => {
     let mounted = true;

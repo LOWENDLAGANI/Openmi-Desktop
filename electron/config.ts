@@ -369,7 +369,7 @@ export class ConfigStore {
       setupCompleted: false,
       activeSource: 'cloud',
       activeProvider: 'openai',
-      activeModel: 'openmi-default',
+      activeModel: '',
       defaultPermissionMode: 'ask',
       recentWorkspaces: [],
       providers,

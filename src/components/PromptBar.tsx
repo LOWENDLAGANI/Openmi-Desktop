@@ -80,12 +80,12 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const ActiveModeIcon = activeModeInfo.icon;
 
   const activeModelDisplay = (() => {
-    if (!config) return 'Openmi Cloud';
+    if (!config) return '';
     if (config.activeSource === 'cloud') {
       const found = cloudModels.find((m) => m.id === config.activeModel);
-      return found?.displayName || config.activeModel || 'Openmi Cloud';
+      return found?.displayName || '';
     }
-    return config.activeModel || config.providers[config.activeProvider]?.defaultModel || 'BYOK';
+    return config.activeModel || config.providers[config.activeProvider]?.defaultModel || '';
   })();
 
   const enabledByokProviders = config
@@ -188,10 +188,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                     <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                       Openmi Cloud
                     </div>
-                    {(cloudModels.length > 0
-                      ? cloudModels
-                      : [{ id: 'openmi-default', displayName: 'Openmi Cloud (default)' }]
-                    ).map((m) => {
+                    {cloudModels.map((m) => {
                       const selected =
                         config?.activeSource === 'cloud' && config.activeModel === m.id;
                       return (
@@ -221,7 +218,9 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                         </div>
                         {(prov.models.length > 0
                           ? prov.models
-                          : [prov.defaultModel || 'custom-model']
+                          : prov.defaultModel
+                            ? [prov.defaultModel]
+                            : []
                         ).map((modelId) => {
                           const selected =
                             config?.activeSource === 'byok' &&
