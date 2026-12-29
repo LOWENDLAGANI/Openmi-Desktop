@@ -9,6 +9,7 @@ import type {
   CloudSession,
 } from './agent/types';
 import { ConfigStore } from './config';
+import { formatCloudError, sanitizeDesktopErrorMessage } from './errorMessages';
 
 export const OPENMI_SUPABASE_URL = 'https://umjlmqeghfrfpduhkits.supabase.co';
 export const OPENMI_PUBLISHABLE_KEY = 'sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db';
@@ -117,7 +118,7 @@ export class OpenmiCloudClient {
 
     const errorParam = parsed.searchParams.get('error_description') || parsed.searchParams.get('error');
     if (errorParam) {
-      throw new Error(`OAuth sign-in failed: ${errorParam}`);
+      throw new Error(`OAuth sign-in failed: ${sanitizeDesktopErrorMessage(errorParam)}`);
     }
 
     const authCode = parsed.searchParams.get('code')?.trim();
@@ -151,7 +152,11 @@ export class OpenmiCloudClient {
     });
     const data = (await res.json()) as Record<string, unknown>;
     if (!res.ok) {
-      throw new Error(String(data.error_description ?? data.msg ?? data.error ?? 'OAuth PKCE exchange failed'));
+      throw new Error(
+        sanitizeDesktopErrorMessage(
+          String(data.error_description ?? data.msg ?? data.error ?? 'OAuth sign-in failed. Please try again.')
+        )
+      );
     }
     return this.persistAuthResponse(data);
   }
@@ -202,7 +207,7 @@ export class OpenmiCloudClient {
         minVersion: String(data.min_version ?? data.min_desktop_version ?? OPENMI_APP_VERSION),
         forceUpdate: Boolean(data.force_update ?? data.desktop_force_update ?? false),
         downloadUrl: String(data.download_url ?? 'https://www.openmi.space/download'),
-        message: String(data.message ?? ''),
+        message: data.message ? sanitizeDesktopErrorMessage(String(data.message)) : '',
       };
     } catch {
       return {
@@ -223,7 +228,9 @@ export class OpenmiCloudClient {
     });
     const data = (await res.json()) as Record<string, unknown>;
     if (!res.ok) {
-      throw new Error(String(data.error_description ?? data.msg ?? data.error ?? 'Sign-in failed'));
+      throw new Error(
+        sanitizeDesktopErrorMessage(String(data.error_description ?? data.msg ?? data.error ?? 'Sign-in failed'))
+      );
     }
     return this.persistAuthResponse(data);
   }
@@ -240,7 +247,9 @@ export class OpenmiCloudClient {
     });
     const data = (await res.json()) as Record<string, unknown>;
     if (!res.ok) {
-      throw new Error(String(data.error_description ?? data.msg ?? data.error ?? 'Sign-up failed'));
+      throw new Error(
+        sanitizeDesktopErrorMessage(String(data.error_description ?? data.msg ?? data.error ?? 'Sign-up failed'))
+      );
     }
     if (typeof data.access_token === 'string' && typeof data.refresh_token === 'string') {
       return { session: this.persistAuthResponse(data), needsVerification: false };
@@ -261,7 +270,11 @@ export class OpenmiCloudClient {
     });
     const exchangeData = (await exchangeRes.json()) as Record<string, unknown>;
     if (!exchangeRes.ok || !exchangeData.token_hash) {
-      throw new Error(String(exchangeData.error ?? exchangeData.message ?? 'Invalid or expired Quick Login code'));
+      throw new Error(
+        sanitizeDesktopErrorMessage(
+          String(exchangeData.error ?? exchangeData.message ?? 'Invalid or expired Quick Login code')
+        )
+      );
     }
 
     const verifyRes = await fetch(`${OPENMI_SUPABASE_URL}/auth/v1/verify`, {
@@ -274,7 +287,11 @@ export class OpenmiCloudClient {
     });
     const verifyData = (await verifyRes.json()) as Record<string, unknown>;
     if (!verifyRes.ok) {
-      throw new Error(String(verifyData.error_description ?? verifyData.msg ?? 'Quick Login verification failed'));
+      throw new Error(
+        sanitizeDesktopErrorMessage(
+          String(verifyData.error_description ?? verifyData.msg ?? 'Quick Login verification failed')
+        )
+      );
     }
     return this.persistAuthResponse(verifyData);
   }
@@ -502,7 +519,9 @@ export class OpenmiCloudClient {
     });
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      throw new Error(String(err.error ?? err.message ?? `Failed to save Cloud BYOK provider (HTTP ${res.status})`));
+      const code = typeof err.code === 'string' ? err.code : typeof err.error === 'string' ? err.error : undefined;
+      const msg = typeof err.message === 'string' ? err.message : typeof err.error === 'string' ? err.error : undefined;
+      throw new Error(formatCloudError({ status: res.status, code, message: msg }));
     }
   }
 
@@ -517,7 +536,10 @@ export class OpenmiCloudClient {
       }
     );
     if (!res.ok) {
-      throw new Error(`Failed to delete provider (HTTP ${res.status})`);
+      const err = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const code = typeof err.code === 'string' ? err.code : typeof err.error === 'string' ? err.error : undefined;
+      const msg = typeof err.message === 'string' ? err.message : typeof err.error === 'string' ? err.error : undefined;
+      throw new Error(formatCloudError({ status: res.status, code, message: msg }));
     }
   }
 }

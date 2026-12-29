@@ -30,9 +30,35 @@ import {
   staggerContainer,
   staggerItem,
 } from '../lib/motion';
+import { formatDesktopUiError } from '../lib/errorFormat';
 import { DiffCard } from './DiffCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { OpenmiLogo } from './OpenmiLogo';
+
+const URL_TOKEN_RE = /(https?:\/\/[^\s)>,;]+)/g;
+
+function renderLinkedErrorText(text: string): React.ReactNode {
+  const parts = text.split(URL_TOKEN_RE);
+  return parts.map((part, idx) => {
+    if (!/^https?:\/\//i.test(part)) {
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    }
+    const cleanUrl = part.replace(/[.,;!?]+$/, '');
+    const trailing = part.slice(cleanUrl.length);
+    return (
+      <React.Fragment key={idx}>
+        <button
+          type="button"
+          onClick={() => void window.openmi.openExternal(cleanUrl)}
+          className="underline underline-offset-2 font-medium hover:opacity-80 transition-opacity cursor-pointer"
+        >
+          {cleanUrl}
+        </button>
+        {trailing}
+      </React.Fragment>
+    );
+  });
+}
 
 interface ActionFeedProps {
   workspace: WorkspaceInfo | null;
@@ -568,7 +594,7 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
 
             {turn.status === 'error' && turn.error && (
               <div className="px-3.5 py-2.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-xs text-[var(--status-danger-text)] whitespace-pre-wrap break-words select-text space-y-1.5">
-                <div>{turn.error}</div>
+                <div>{renderLinkedErrorText(formatDesktopUiError(turn.error, 'Something went wrong. Please try again.'))}</div>
                 {turn.stopInfo && (
                   <div className="text-[11px] font-mono-code opacity-80">
                     reason={turn.stopInfo.reason}

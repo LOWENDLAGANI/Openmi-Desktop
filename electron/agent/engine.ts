@@ -23,6 +23,7 @@ import {
 } from './compaction';
 import { OpenmiCloudClient } from '../cloud';
 import { ConfigStore } from '../config';
+import { sanitizeDesktopErrorMessage } from '../errorMessages';
 import { SessionStore } from '../sessions';
 import { LlmApiError, streamLlmStep, type LlmMessage } from './llm';
 import { McpManager } from './mcp';
@@ -918,7 +919,7 @@ export class OpenmiAgentEngine {
                   toolRes = {
                     ok: false,
                     rejected: true,
-                    output: `Blocked by PathGuard (read-only mode): cannot invoke MCP tool ${tc.name}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
+                    output: `Blocked by PathGuard (read-only mode): cannot invoke MCP tool ${tc.name}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the prompt bar.`,
                     summary: `Blocked MCP tool (read-only)`,
                   };
                 } else {
@@ -1056,7 +1057,8 @@ export class OpenmiAgentEngine {
         this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const message = sanitizeDesktopErrorMessage(rawMessage);
       this.finishTurn(
         turn,
         'error',

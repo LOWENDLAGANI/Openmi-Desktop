@@ -26,6 +26,7 @@ import type {
   OpenmiConfig,
 } from '../types/openmi';
 import type { ThemePreference } from '../hooks/useTheme';
+import { formatDesktopUiError } from '../lib/errorFormat';
 import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 
 interface SettingsDrawerProps {
@@ -158,7 +159,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     onToast(
       activateThis
         ? `Saved & switched to ${next.providers[selectedProvider].name}`
-        : 'Saved ~/.openmi/config.toml'
+        : 'Saved local provider settings'
     );
   };
 
@@ -168,7 +169,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       await window.openmi.cloudStartOAuth(provider);
       onToast(`Opened ${provider === 'google' ? 'Google' : 'GitHub'} sign-in in your browser`);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to start OAuth sign-in');
+      setAuthError(formatDesktopUiError(err, 'Failed to start OAuth sign-in'));
     }
   };
 
@@ -196,7 +197,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       }
       await onRefreshCloud();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+      setAuthError(formatDesktopUiError(err, 'Authentication failed'));
     } finally {
       setAuthBusy(false);
     }
@@ -223,7 +224,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       await onRefreshCloud();
       onToast('Synced BYOK provider to Openmi Cloud');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to sync provider');
+      onToast(formatDesktopUiError(err, 'Failed to sync provider'));
     } finally {
       setCbBusy(false);
     }

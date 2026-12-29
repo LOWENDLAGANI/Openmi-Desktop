@@ -36,6 +36,7 @@ import {
   staggerContainer,
   staggerItem,
 } from '../lib/motion';
+import { formatDesktopUiError } from '../lib/errorFormat';
 import { OpenmiLogo } from './OpenmiLogo';
 
 interface SetupScreenProps {
@@ -221,7 +222,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
       await window.openmi.cloudStartOAuth(provider);
       onToast(`Opened ${provider === 'google' ? 'Google' : 'GitHub'} sign-in in your browser`);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to start OAuth');
+      setAuthError(formatDesktopUiError(err, 'Failed to start OAuth sign-in'));
     }
   };
 
@@ -249,7 +250,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
       }
       await onRefreshCloud();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+      setAuthError(formatDesktopUiError(err, 'Authentication failed'));
     } finally {
       setAuthBusy(false);
     }

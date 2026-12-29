@@ -18,6 +18,7 @@ import type {
   VersionGateResult,
   WorkspaceInfo,
 } from '../types/openmi';
+import { formatDesktopUiError } from '../lib/errorFormat';
 import { findReusableEmptySession } from '../lib/sessionReuse';
 
 export interface ActiveTurnSummary {
@@ -365,7 +366,7 @@ export function useOpenmi() {
         showToast(`Signed in to Openmi Cloud${ev.email ? ` as ${ev.email}` : ''}`);
         void refreshCloudData();
       } else if (ev.error) {
-        showToast(ev.error);
+        showToast(formatDesktopUiError(ev.error, 'Sign-in failed'));
       }
     });
 
@@ -475,7 +476,7 @@ export function useOpenmi() {
         setConfig(cfg);
         await openOrCreateEmptySession(ws);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to open folder');
+        showToast(formatDesktopUiError(err, 'Failed to open folder'));
       }
     },
     [openOrCreateEmptySession, showToast]
@@ -583,7 +584,7 @@ export function useOpenmi() {
           showToast(`Restored exact bytes for ${res.restoredFiles.join(', ')}`);
           await refreshCheckpoints(activeSessionId);
         } catch (err) {
-          showToast(err instanceof Error ? err.message : 'Undo failed');
+          showToast(formatDesktopUiError(err, 'Undo failed'));
         }
         return;
       }
@@ -629,7 +630,7 @@ export function useOpenmi() {
           providerId: config?.activeProvider,
         });
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to start run');
+        showToast(formatDesktopUiError(err, 'Failed to start run'));
       }
     },
     [
@@ -693,7 +694,7 @@ export function useOpenmi() {
         await refreshCheckpoints(activeSessionId);
         showToast(`Exact-byte /undo restored: ${res.restoredFiles.join(', ')}`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Undo failed');
+        showToast(formatDesktopUiError(err, 'Undo failed'));
       }
     },
     [activeSessionId, refreshCheckpoints, showToast]
@@ -708,10 +709,10 @@ export function useOpenmi() {
       } else if (next.status === 'available' && next.release) {
         showToast(`Update v${next.release.version} is available`);
       } else if (next.status === 'error' && next.error) {
-        showToast(next.error);
+        showToast(formatDesktopUiError(next.error, 'Update check failed'));
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Update check failed');
+      showToast(formatDesktopUiError(err, 'Update check failed'));
     }
   }, [showToast]);
 
@@ -720,7 +721,7 @@ export function useOpenmi() {
       const next = await window.openmi.updaterInstall();
       setUpdaterState(next);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to install update');
+      showToast(formatDesktopUiError(err, 'Failed to install update'));
     }
   }, [showToast]);
 

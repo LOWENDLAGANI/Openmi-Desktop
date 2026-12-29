@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { OpenmiConfig, RemotePairingPayload, RemoteStatus } from '../types/openmi';
+import { formatDesktopUiError } from '../lib/errorFormat';
 import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 
 interface RemoteControlModalProps {
@@ -137,7 +138,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
         onToast('Remote Control started — scan QR in Openmi Android');
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to toggle Remote Control');
+      onToast(formatDesktopUiError(err, 'Failed to toggle Remote Control'));
     } finally {
       setBusy(false);
     }
@@ -169,7 +170,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
       }
       onToast('Remote Control settings saved');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to save Remote Control settings');
+      onToast(formatDesktopUiError(err, 'Failed to save Remote Control settings'));
     } finally {
       setBusy(false);
     }
@@ -183,7 +184,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
       setPairing(null);
       onToast('All paired Android devices were revoked');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to revoke devices');
+      onToast(formatDesktopUiError(err, 'Failed to revoke devices'));
     } finally {
       setBusy(false);
     }

@@ -13,6 +13,7 @@ import type {
 } from './agent/types';
 import { OPENMI_APP_VERSION, OpenmiCloudClient } from './cloud';
 import { ConfigStore } from './config';
+import { sanitizeDesktopErrorMessage } from './errorMessages';
 import { RemoteControlServer } from './remote/server';
 import { SessionStore } from './sessions';
 import { OpenmiDesktopUpdater } from './updater';
@@ -64,7 +65,7 @@ async function processDeepLink(url: string): Promise<void> {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('openmi:cloud-auth-updated', {
         ok: false,
-        error: err instanceof Error ? err.message : 'OAuth sign-in failed',
+        error: err instanceof Error ? sanitizeDesktopErrorMessage(err.message) : 'OAuth sign-in failed',
       });
     }
   }

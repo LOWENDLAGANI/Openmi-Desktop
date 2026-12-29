@@ -5,6 +5,11 @@ import {
   OPENMI_SUPABASE_URL,
   OpenmiCloudClient,
 } from '../cloud';
+import {
+  formatCloudError,
+  formatProviderHttpError,
+  sanitizeDesktopErrorMessage,
+} from '../errorMessages';
 import { AGENT_TOOLS, type ToolDefinition } from './tools';
 
 export interface LlmMessage {
@@ -349,13 +354,13 @@ export async function streamLlmStep(options: {
 
   const provider = options.provider;
   if (!provider) {
-    throw new Error('No local BYOK provider selected. Configure one in Settings.');
+    throw new Error('No local BYOK provider selected. Configure one in Settings → Local BYOK.');
   }
   if (!provider.baseUrl) {
-    throw new Error(`Provider "${provider.name}" is missing a Base URL.`);
+    throw new Error(`Provider "${provider.name}" is missing a Base URL. Add it in Settings → Local BYOK.`);
   }
   if (provider.id !== 'ollama' && !provider.apiKey.trim()) {
-    throw new Error(`Provider "${provider.name}" is missing an API key. Add it in Settings (~/.openmi/config.toml).`);
+    throw new Error(`Provider "${provider.name}" is missing an API key. Add it in Settings → Local BYOK.`);
   }
 
   if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
@@ -401,7 +406,9 @@ async function streamOpenmiCloud(
   while (!callbacks.signal.aborted) {
     const session = await cloudClient.ensureValidSession();
     if (!session) {
-      throw new Error('Not signed in to Openmi Cloud. Sign in or switch to a Local BYOK provider in Settings.');
+      throw new Error(
+        'Not signed in to Openmi Cloud. Open Settings → Openmi Cloud to sign in, or switch to a Local BYOK provider.'
+      );
     }
 
     const headers: Record<string, string> = {
@@ -497,7 +504,7 @@ async function streamOpenmiCloud(
         }
 
         throw new LlmApiError(
-          `Openmi Cloud error (HTTP ${res.status}): ${msg}`,
+          formatCloudError({ status: res.status, code, message: msg }),
           res.status,
           code
         );
@@ -570,6 +577,7 @@ async function streamOpenmiCloud(
         } else if (type === 'error') {
           const code = typeof ev.code === 'string' && ev.code ? ev.code : 'stream_error';
           const message = String(ev.message ?? ev.code ?? 'Openmi Cloud stream error');
+          const evStatus = typeof ev.status === 'number' ? ev.status : undefined;
           if (isTransientSseError(code, message)) {
             if (toolCalls.length > 0) {
               sawDone = true;
@@ -579,7 +587,7 @@ async function streamOpenmiCloud(
             if (text.length > 0 || thinking.length > 0) {
               sawDone = true;
               finishReason = 'interrupted';
-              stopDetail = `Cloud SSE error (${code}): ${message}`;
+              stopDetail = `Cloud SSE error (${code}): ${sanitizeDesktopErrorMessage(message)}`;
               return 'stop';
             }
             if (transientAttempt < opts.maxTransientRetries) {
@@ -588,8 +596,8 @@ async function streamOpenmiCloud(
             }
           }
           throw new LlmApiError(
-            message,
-            typeof ev.status === 'number' ? ev.status : undefined,
+            formatCloudError({ status: evStatus, code, message }),
+            evStatus,
             code
           );
         }
@@ -828,7 +836,7 @@ async function streamOpenAiCompatible(
           continue;
         }
         throw new LlmApiError(
-          `${provider.name} error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+          formatProviderHttpError(provider.name, res.status, errText),
           res.status,
           extractErrorCode(errText)
         );
@@ -852,7 +860,7 @@ async function streamOpenAiCompatible(
             (typeof errObj.code === 'string' && errObj.code) ||
             (typeof errObj.type === 'string' && errObj.type) ||
             'stream_error';
-          const message = String(errObj.message ?? code);
+          const message = sanitizeDesktopErrorMessage(String(errObj.message ?? code));
           if (isTransientSseError(code, message)) {
             if (text.length > 0 || thinking.length > 0 || pendingCalls.size > 0) {
               sawDone = true;
@@ -1217,7 +1225,7 @@ async function streamAnthropic(
           continue;
         }
         throw new LlmApiError(
-          `Anthropic error (HTTP ${res.status}): ${errText.slice(0, 300)}`,
+          formatProviderHttpError('Anthropic', res.status, errText),
           res.status,
           extractErrorCode(errText)
         );
@@ -1240,7 +1248,7 @@ async function streamAnthropic(
             (typeof errObj.type === 'string' && errObj.type) ||
             (typeof errObj.code === 'string' && errObj.code) ||
             'stream_error';
-          const message = String(errObj.message ?? code);
+          const message = sanitizeDesktopErrorMessage(String(errObj.message ?? code));
           if (isTransientSseError(code, message)) {
             if (text.length > 0 || thinking.length > 0 || blocks.size > 0) {
               sawDone = true;

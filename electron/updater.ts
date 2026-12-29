@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { OPENMI_APP_VERSION, type OpenmiCloudClient, type VersionGateResult } from './cloud';
+import { sanitizeDesktopErrorMessage } from './errorMessages';
 
 const execFileAsync = promisify(execFile);
 
@@ -317,7 +318,7 @@ export class OpenmiDesktopUpdater {
         mandatory: true,
         minVersion: gate.minVersion,
         blockMessage:
-          gate.message ||
+          (gate.message ? sanitizeDesktopErrorMessage(gate.message) : '') ||
           `Openmi Desktop v${OPENMI_APP_VERSION} is outdated. Minimum required version is v${gate.minVersion}. Review and install the update to continue.`,
         downloadUrlFallback: gate.downloadUrl || 'https://www.openmi.space/download',
         status: 'checking',

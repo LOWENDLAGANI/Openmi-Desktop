@@ -622,7 +622,7 @@ async function execWriteFile(args: Record<string, unknown>, ctx: ToolExecutionCo
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot write ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
+      output: `Blocked by PathGuard (read-only mode): cannot write ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the prompt bar.`,
       summary: `Blocked write to ${relativePath} (read-only)`,
     };
   }
@@ -714,7 +714,7 @@ async function execEditFile(args: Record<string, unknown>, ctx: ToolExecutionCon
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot edit ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
+      output: `Blocked by PathGuard (read-only mode): cannot edit ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the prompt bar.`,
       summary: `Blocked edit to ${relativePath} (read-only)`,
     };
   }
@@ -805,7 +805,7 @@ async function execDeleteFile(args: Record<string, unknown>, ctx: ToolExecutionC
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot delete ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
+      output: `Blocked by PathGuard (read-only mode): cannot delete ${relativePath}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the prompt bar.`,
       summary: `Blocked delete of ${relativePath} (read-only)`,
     };
   }
@@ -999,7 +999,7 @@ async function execRunCommand(args: Record<string, unknown>, ctx: ToolExecutionC
     return {
       ok: false,
       rejected: true,
-      output: `Blocked by PathGuard (read-only mode): cannot run "${command}". Ask the user to switch PathGuard mode to "ask" or "trusted" in the top bar.`,
+      output: `Blocked by PathGuard (read-only mode): cannot run "${command}". Ask the user to switch PathGuard mode to "ask" or "trusted" in the prompt bar.`,
       summary: `Blocked command (read-only)`,
     };
   }

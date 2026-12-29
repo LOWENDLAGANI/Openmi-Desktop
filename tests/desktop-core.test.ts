@@ -34,6 +34,12 @@ import {
 } from '../electron/remote/auth';
 import { RemoteControlServer } from '../electron/remote/server';
 import { SessionStore } from '../electron/sessions';
+import {
+  formatCloudError,
+  formatProviderHttpError,
+  sanitizeDesktopErrorMessage,
+} from '../electron/errorMessages';
+import { formatDesktopUiError } from '../src/lib/errorFormat';
 import { findReusableEmptySession } from '../src/lib/sessionReuse';
 import {
   evaluateAuthenticodeStatus,
@@ -1768,6 +1774,97 @@ test('findReusableEmptySession: reuses active or existing empty session for work
     null
   );
 });
+
+test('Desktop error messages: strips CLI commands, hides prices, and directs billing/plan issues to openmi.space', () => {
+  // 1. CLI login / upgrade / compact instructions are rewritten for Desktop
+  const authErr = formatCloudError({
+    status: 401,
+    code: 'unauthorized',
+    message: 'Your session expired. Run `openmi login` in your terminal to sign in again.',
+  });
+  assert.equal(authErr.includes('openmi login'), false);
+  assert.equal(authErr.includes('terminal'), false);
+  assert.equal(authErr.includes('Settings → Openmi Cloud'), true);
+
+  const versionErr = formatCloudError({
+    status: 426,
+    code: 'version_outdated',
+    message: 'Your Openmi CLI version is outdated. Run `openmi upgrade`.',
+  });
+  assert.equal(versionErr.includes('openmi upgrade'), false);
+  assert.equal(versionErr.includes('Openmi CLI'), false);
+  assert.equal(versionErr.includes('Openmi Desktop'), true);
+  assert.equal(versionErr.includes('https://www.openmi.space/download'), true);
+
+  const largeErr = formatCloudError({
+    status: 413,
+    code: 'payload_too_large',
+    message: 'Request too large. Run /compact or remove large attachments.',
+  });
+  assert.equal(largeErr.includes('/compact'), false);
+  assert.equal(largeErr.includes('new thread'), true);
+
+  // 2. Pricing / currency figures are NEVER revealed; users are directed to openmi.space
+  const creditErr = formatCloudError({
+    status: 402,
+    code: 'insufficient_credits',
+    message: 'Out of credits! Top up starting at RM 10 or upgrade to Pro ($19.99/mo) at https://www.openmi.space/pay.',
+  });
+  assert.equal(/RM\s*\d|\$\d|MYR|USD|\/mo/i.test(creditErr), false);
+  assert.equal(creditErr.includes('https://www.openmi.space'), true);
+
+  const planErr = formatCloudError({
+    status: 403,
+    code: 'plan_required',
+    message: 'This model requires Ultra plan (RM49/month). Upgrade now!',
+  });
+  assert.equal(/RM\s*\d|\$\d|49/i.test(planErr), false);
+  assert.equal(planErr.includes('https://www.openmi.space'), true);
+
+  const dailyErr = formatCloudError({
+    status: 429,
+    code: 'daily_limit_exceeded',
+    message: 'Daily limit reached. Upgrade for RM19/mo at https://www.openmi.space/pay.',
+  });
+  assert.equal(/RM\s*\d|19\/mo/i.test(dailyErr), false);
+  assert.equal(dailyErr.includes('https://www.openmi.space'), true);
+
+  const sanitizedPricing = sanitizeDesktopErrorMessage(
+    'Upgrade your plan for only RM 19.90/month or $5/mo! Run `openmi login` in your terminal.'
+  );
+  assert.equal(/RM\s*\d|\$\d|openmi login|terminal/i.test(sanitizedPricing), false);
+  assert.equal(sanitizedPricing.includes('https://www.openmi.space'), true);
+
+  // 3. Context length error remains detectable by compaction while clean for Desktop
+  const ctxErr = formatCloudError({
+    status: 400,
+    code: 'context_length_exceeded',
+    message: 'maximum context length exceeded. Run /compact.',
+  });
+  assert.equal(ctxErr.includes('/compact'), false);
+  assert.equal(ctxErr.toLowerCase().includes('context length'), true);
+
+  // 4. BYOK provider JSON errors are cleanly extracted
+  const byokErr = formatProviderHttpError(
+    'OpenAI',
+    401,
+    JSON.stringify({ error: { message: 'Incorrect API key provided', code: 'invalid_api_key' } })
+  );
+  assert.equal(byokErr.includes('{'), false);
+  assert.equal(byokErr.includes('Settings → Local BYOK'), true);
+
+  // 5. Renderer helper strips Electron IPC wrapper, CLI references, and prices
+  const ipcWrapped = new Error(
+    "Error invoking remote method 'cloud/signInEmail': Error: Openmi CLI error: Upgrade for RM25/mo or run `openmi login`."
+  );
+  const uiMsg = formatDesktopUiError(ipcWrapped, 'Fallback');
+  assert.equal(uiMsg.includes('Error invoking remote method'), false);
+  assert.equal(uiMsg.includes('Openmi CLI'), false);
+  assert.equal(uiMsg.includes('openmi login'), false);
+  assert.equal(/RM\s*\d/i.test(uiMsg), false);
+  assert.equal(uiMsg.includes('https://www.openmi.space'), true);
+});
+
 
 
 
