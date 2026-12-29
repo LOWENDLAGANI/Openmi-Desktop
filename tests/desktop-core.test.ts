@@ -34,6 +34,7 @@ import {
 } from '../electron/remote/auth';
 import { RemoteControlServer } from '../electron/remote/server';
 import { SessionStore } from '../electron/sessions';
+import { findReusableEmptySession } from '../src/lib/sessionReuse';
 import {
   evaluateAuthenticodeStatus,
   isTrustedDownloadUrl,
@@ -1652,6 +1653,98 @@ test('LLM Streaming (BYOK): surfaces mid-stream SSE error details as interrupted
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test('findReusableEmptySession: reuses active or existing empty session for workspace without spamming blank threads', () => {
+  const now = new Date().toISOString();
+  const sessions = [
+    {
+      sessionId: 'ses_used',
+      title: 'Fix login bug',
+      workspacePath: 'C:\\Projects\\App',
+      createdAt: now,
+      updatedAt: now,
+      eventCount: 4,
+      checkpointCount: 1,
+    },
+    {
+      sessionId: 'ses_empty_a',
+      title: 'Session · App',
+      workspacePath: 'C:\\Projects\\App\\',
+      createdAt: now,
+      updatedAt: now,
+      eventCount: 0,
+      checkpointCount: 0,
+    },
+    {
+      sessionId: 'ses_empty_other',
+      title: 'Session · Other',
+      workspacePath: 'C:\\Projects\\Other',
+      createdAt: now,
+      updatedAt: now,
+      eventCount: 0,
+      checkpointCount: 0,
+    },
+  ];
+
+  // 1. Reuses currently active empty session (normalizing Windows slashes/casing)
+  assert.equal(
+    findReusableEmptySession({
+      sessions,
+      workspacePath: 'c:/projects/app',
+      activeSessionId: 'ses_empty_a',
+      activeSessionHasTurns: false,
+      runningSessionId: null,
+    })?.sessionId,
+    'ses_empty_a'
+  );
+
+  // 2. When active session is used, still reuses an existing empty session for the same workspace
+  assert.equal(
+    findReusableEmptySession({
+      sessions,
+      workspacePath: 'C:\\Projects\\App',
+      activeSessionId: 'ses_used',
+      activeSessionHasTurns: true,
+      runningSessionId: null,
+    })?.sessionId,
+    'ses_empty_a'
+  );
+
+  // 3. Never treats a running session or a session with in-memory turns as empty
+  assert.equal(
+    findReusableEmptySession({
+      sessions,
+      workspacePath: 'C:\\Projects\\App',
+      activeSessionId: 'ses_empty_a',
+      activeSessionHasTurns: true,
+      runningSessionId: null,
+    }),
+    null
+  );
+  assert.equal(
+    findReusableEmptySession({
+      sessions,
+      workspacePath: 'C:\\Projects\\App',
+      activeSessionId: 'ses_empty_a',
+      activeSessionHasTurns: false,
+      runningSessionId: 'ses_empty_a',
+    }),
+    null
+  );
+
+  // 4. Does not reuse an empty session from a different workspace
+  assert.equal(
+    findReusableEmptySession({
+      sessions,
+      workspacePath: 'C:\\Projects\\BrandNew',
+      activeSessionId: 'ses_empty_a',
+      activeSessionHasTurns: false,
+      runningSessionId: null,
+    }),
+    null
+  );
+});
+
 
 
 

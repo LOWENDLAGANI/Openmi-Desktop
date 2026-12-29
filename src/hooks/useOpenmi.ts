@@ -18,6 +18,7 @@ import type {
   VersionGateResult,
   WorkspaceInfo,
 } from '../types/openmi';
+import { findReusableEmptySession } from '../lib/sessionReuse';
 
 export interface ActiveTurnSummary {
   sessionId: string;
@@ -210,8 +211,13 @@ export function useOpenmi() {
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
 
+  const turnsRef = useRef<FeedTurn[]>([]);
+  turnsRef.current = turns;
+
   const activeTurnRef = useRef<ActiveTurnSummary | null>(null);
   activeTurnRef.current = activeTurn;
+
+  const creatingSessionRef = useRef(false);
 
   const isRunning = activeTurn !== null;
   const isPaused = Boolean(activeTurn?.paused);
@@ -397,6 +403,51 @@ export function useOpenmi() {
     };
   }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
 
+  const openOrCreateEmptySession = useCallback(
+    async (ws: WorkspaceInfo, options?: { skipCreateIfAlreadyBlank?: boolean }) => {
+      if (creatingSessionRef.current) return;
+      creatingSessionRef.current = true;
+      try {
+        const latestSessions = await window.openmi.listSessions();
+        setSessions(latestSessions);
+
+        const reusable = findReusableEmptySession({
+          sessions: latestSessions,
+          workspacePath: ws.path,
+          activeSessionId: activeSessionRef.current,
+          activeSessionHasTurns: turnsRef.current.length > 0,
+          runningSessionId: activeTurnRef.current?.sessionId ?? null,
+        });
+
+        if (reusable) {
+          setActiveSessionId(reusable.sessionId);
+          activeSessionRef.current = reusable.sessionId;
+          setTurns([]);
+          setCheckpoints([]);
+          return;
+        }
+
+        if (
+          options?.skipCreateIfAlreadyBlank &&
+          !activeSessionRef.current &&
+          turnsRef.current.length === 0
+        ) {
+          return;
+        }
+
+        const created = await window.openmi.createSession(ws.path, `Session · ${ws.name}`);
+        setActiveSessionId(created.sessionId);
+        activeSessionRef.current = created.sessionId;
+        setTurns([]);
+        setCheckpoints([]);
+        await refreshSessions();
+      } finally {
+        creatingSessionRef.current = false;
+      }
+    },
+    [refreshSessions]
+  );
+
   const pickWorkspace = useCallback(async () => {
     if (activeTurnRef.current) {
       showToast('Pause or stop the active run before switching project folders.');
@@ -407,13 +458,9 @@ export function useOpenmi() {
     setWorkspace(ws);
     const cfg = await window.openmi.getConfig();
     setConfig(cfg);
-    const created = await window.openmi.createSession(ws.path, `Session · ${ws.name}`);
-    setActiveSessionId(created.sessionId);
-    setTurns([]);
-    setCheckpoints([]);
-    await refreshSessions();
+    await openOrCreateEmptySession(ws);
     showToast(`Locked PathGuard to ${ws.name}`);
-  }, [refreshSessions, showToast]);
+  }, [openOrCreateEmptySession, showToast]);
 
   const openWorkspace = useCallback(
     async (folderPath: string) => {
@@ -426,16 +473,12 @@ export function useOpenmi() {
         setWorkspace(ws);
         const cfg = await window.openmi.getConfig();
         setConfig(cfg);
-        const created = await window.openmi.createSession(ws.path, `Session · ${ws.name}`);
-        setActiveSessionId(created.sessionId);
-        setTurns([]);
-        setCheckpoints([]);
-        await refreshSessions();
+        await openOrCreateEmptySession(ws);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to open folder');
       }
     },
-    [refreshSessions, showToast]
+    [openOrCreateEmptySession, showToast]
   );
 
   const changePermissionMode = useCallback(
@@ -454,12 +497,8 @@ export function useOpenmi() {
       await pickWorkspace();
       return;
     }
-    const created = await window.openmi.createSession(workspace.path, `Session · ${workspace.name}`);
-    setActiveSessionId(created.sessionId);
-    setTurns([]);
-    setCheckpoints([]);
-    await refreshSessions();
-  }, [pickWorkspace, refreshSessions, workspace]);
+    await openOrCreateEmptySession(workspace, { skipCreateIfAlreadyBlank: true });
+  }, [openOrCreateEmptySession, pickWorkspace, workspace]);
 
   const selectSession = useCallback(
     async (sessionId: string) => {
