@@ -131,8 +131,13 @@ export class OpenmiCloudClient {
       throw new Error('OAuth session expired. Please try signing in again.');
     }
 
+    // Supabase Auth (/auth/v1/authorize) generates its own internal OAuth state
+    // for the upstream provider and redirects to redirect_to with only `?code=...`
+    // (no `state` param). CSRF/session binding is enforced by the one-time
+    // `pendingPkce` + PKCE `code_verifier` exchange below; if a `state` param IS
+    // present, it must still match `pending.state`.
     const returnedState = parsed.searchParams.get('state')?.trim();
-    if (!returnedState || returnedState !== pending.state) {
+    if (returnedState && returnedState !== pending.state) {
       throw new Error('OAuth state mismatch. Please retry sign-in.');
     }
 

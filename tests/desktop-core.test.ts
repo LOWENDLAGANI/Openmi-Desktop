@@ -679,27 +679,51 @@ test('web_fetch: blocks localhost, private IPs, cloud metadata, and IPv6 local a
   }
 });
 
-test('OpenmiCloudClient: requires exact OAuth state match and rejects missing state', async () => {
+test('OpenmiCloudClient: accepts Supabase PKCE callback without state and rejects mismatched state', async () => {
   const userDataDir = makeTempDir('oauth-data');
   const configDir = makeTempDir('oauth-cfg');
+  const originalFetch = globalThis.fetch;
   try {
     const configStore = new ConfigStore(userDataDir, { configDir, safeStorage: null });
     const client = new OpenmiCloudClient(configStore);
 
-    // Missing state parameter must be rejected
-    client.beginOAuth('github');
-    await assert.rejects(
-      () => client.handleOAuthCallback('openmi://auth-callback?code=valid_code_123'),
-      /OAuth state mismatch/i
-    );
-
-    // Mismatched state parameter must also be rejected
+    // Mismatched state parameter must be rejected
     client.beginOAuth('google');
     await assert.rejects(
       () => client.handleOAuthCallback('openmi://auth-callback?code=valid_code_123&state=wrong_state'),
       /OAuth state mismatch/i
     );
+
+    // Unsolicited callback without an active pending PKCE session must be rejected
+    await assert.rejects(
+      () => client.handleOAuthCallback('openmi://auth-callback?code=valid_code_123'),
+      /OAuth session expired/i
+    );
+
+    // Standard Supabase PKCE callback (?code=... without state) must exchange with code_verifier
+    let exchangedBody: Record<string, unknown> | null = null;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      exchangedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          access_token: 'tok_access',
+          refresh_token: 'tok_refresh',
+          expires_in: 3600,
+          user: { id: 'user_1', email: 'dev@openmi.space' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    client.beginOAuth('github');
+    const session = await client.handleOAuthCallback('openmi://auth-callback?code=valid_code_123');
+    assert.equal(session.accessToken, 'tok_access');
+    assert.equal(session.email, 'dev@openmi.space');
+    assert.equal(exchangedBody?.auth_code, 'valid_code_123');
+    assert.equal(typeof exchangedBody?.code_verifier, 'string');
+    assert.ok(String(exchangedBody?.code_verifier).length > 20);
   } finally {
+    globalThis.fetch = originalFetch;
     fs.rmSync(userDataDir, { recursive: true, force: true });
     fs.rmSync(configDir, { recursive: true, force: true });
   }
