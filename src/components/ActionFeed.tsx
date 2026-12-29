@@ -10,13 +10,13 @@ import {
   Copy,
   FileCode2,
   FilePenLine,
+  FileText,
   FileX2,
   FolderOpen,
   History,
   Info,
   Loader2,
   PauseCircle,
-  Sparkles,
   Terminal,
   Wrench,
   XCircle,
@@ -65,12 +65,12 @@ const CopyButton: React.FC<{ text: string; label?: string; className?: string }>
     <button
       type="button"
       onClick={(e) => void handleCopy(e)}
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors ${className}`}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors ${className}`}
     >
       {copied ? (
         <>
-          <Check className="w-3 h-3 text-emerald-400" />
-          <span className="text-emerald-300">Copied</span>
+          <Check className="w-3 h-3 text-[var(--status-success-text)]" />
+          <span className="text-[var(--status-success-text)]">Copied</span>
         </>
       ) : (
         <>
@@ -105,7 +105,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
 
     return (
       <motion.div
-        initial={{ opacity: 0, y: 6 }}
+        initial={{ opacity: 0, y: 4 }}
         animate={{ opacity: 1, y: 0 }}
         transition={SPRING_SMOOTH}
         className="group relative py-1.5 min-w-0"
@@ -113,7 +113,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
         <MarkdownRenderer content={item.content} streaming={item.status === 'running'} />
         {item.status !== 'running' && item.content.trim() && (
           <div className="mt-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-            <CopyButton text={item.content} label="Copy response" />
+            <CopyButton text={item.content} label="Copy" />
           </div>
         )}
       </motion.div>
@@ -126,16 +126,11 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
     }
 
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={SPRING_SMOOTH}
-        className="my-1.5 rounded-lg border border-white/[0.06] bg-[#111114]/75 overflow-hidden"
-      >
+      <div className="my-1 min-w-0">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors"
         >
           <motion.span
             animate={{ rotate: expanded ? 90 : 0 }}
@@ -144,14 +139,15 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
           >
             <ChevronRight className="w-3.5 h-3.5" />
           </motion.span>
-          <Brain className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-          <span className="font-medium text-zinc-300">
-            {item.status === 'running' ? 'Thinking…' : 'Reasoning'}
+          <Brain className="w-3.5 h-3.5 shrink-0" />
+          <span className="font-medium">
+            {item.status === 'running' ? 'Thinking…' : 'Thought'}
           </span>
           {item.status === 'running' && (
-            <Loader2 className="w-3 h-3 animate-spin text-purple-400 ml-auto shrink-0" />
+            <Loader2 className="w-3 h-3 animate-spin shrink-0 ml-0.5" />
           )}
         </button>
+
         <AnimatePresence initial={false}>
           {expanded && item.content && (
             <motion.div
@@ -161,7 +157,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
               transition={TWEEN_COLLAPSE}
               className="overflow-hidden"
             >
-              <div className="px-3.5 pb-3 pt-2 max-h-72 overflow-y-auto border-t border-white/[0.05] bg-[#0D0D10]/60">
+              <div className="mt-1 ml-2 pl-3.5 pr-3 py-2 max-h-72 overflow-y-auto border-l-2 border-[var(--border-subtle)]">
                 <MarkdownRenderer
                   content={item.content}
                   compact
@@ -171,16 +167,16 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
             </motion.div>
           )}
         </AnimatePresence>
-      </motion.div>
+      </div>
     );
   }
 
   const iconMap = {
-    file_read: <FileCode2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />,
-    file_edit: <FilePenLine className="w-3.5 h-3.5 text-pink-400 shrink-0" />,
-    file_delete: <FileX2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />,
-    command: <Terminal className="w-3.5 h-3.5 text-purple-400 shrink-0" />,
-    mcp_tool: <Wrench className="w-3.5 h-3.5 text-purple-300 shrink-0" />,
+    file_read: <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
+    file_edit: <FilePenLine className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
+    file_delete: <FileX2 className="w-3.5 h-3.5 text-[var(--status-danger-text)] shrink-0" />,
+    command: <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
+    mcp_tool: <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
   };
 
   const timeoutSec = item.timeoutMs && item.timeoutMs > 0 ? Math.round(item.timeoutMs / 1000) : null;
@@ -190,60 +186,65 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
     item.status === 'running' ? (
       <Loader2
         className={`w-3.5 h-3.5 animate-spin shrink-0 ${
-          nearTimeout ? 'text-amber-400' : 'text-pink-400'
+          nearTimeout ? 'text-[var(--status-warning-text)]' : 'text-[var(--text-muted)]'
         }`}
       />
     ) : item.status === 'done' ? (
-      <motion.span initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={SPRING_SNAPPY}>
-        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-      </motion.span>
+      <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0" />
     ) : (
-      <motion.span initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={SPRING_SNAPPY}>
-        <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-      </motion.span>
+      <XCircle className="w-3.5 h-3.5 text-[var(--status-danger-text)] shrink-0" />
     );
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8, scale: 0.99 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={SPRING_SMOOTH}
-      className="my-1.5 min-w-0"
-    >
-      <div className="rounded-lg border border-white/[0.07] bg-[#111114] overflow-hidden">
+    <div className="my-0.5 min-w-0">
+      <div
+        className={`rounded-xl transition-colors ${
+          expanded
+            ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden'
+            : ''
+        }`}
+      >
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="w-full flex items-center justify-between gap-2 px-3 py-2 hover:bg-white/[0.02] transition-colors text-left"
+          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+            expanded ? '' : 'hover:bg-[var(--bg-surface)]'
+          }`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <motion.span
               animate={{ rotate: expanded ? 90 : 0 }}
               transition={SPRING_SNAPPY}
-              className="inline-flex shrink-0 text-zinc-500"
+              className="inline-flex shrink-0 text-[var(--text-faint)]"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </motion.span>
             {iconMap[item.itemType]}
-            <span className="text-xs font-medium text-zinc-300 shrink-0">
+            <span className="text-xs font-medium text-[var(--text-secondary)] shrink-0">
               {item.label || item.itemType}
             </span>
             {item.target && (
-              <span className="font-mono-code text-xs text-zinc-400 truncate">{item.target}</span>
+              <span className="font-mono-code text-xs text-[var(--text-muted)] truncate">
+                {item.target}
+              </span>
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {item.status === 'running' && item.itemType === 'command' && (
               <span
                 className={`font-mono-code text-[11px] ${
-                  nearTimeout ? 'text-amber-300' : 'text-zinc-400'
+                  nearTimeout ? 'text-[var(--status-warning-text)]' : 'text-[var(--text-muted)]'
                 }`}
                 title={timeoutSec ? `AI timeout: ${timeoutSec}s` : undefined}
               >
                 {timeoutSec ? `${elapsedSec}s/${timeoutSec}s` : `${elapsedSec}s`}
               </span>
             )}
-            {item.summary && <span className="text-[11px] text-zinc-500 hidden sm:inline">{item.summary}</span>}
+            {item.summary && (
+              <span className="text-[11px] text-[var(--text-faint)] hidden sm:inline">
+                {item.summary}
+              </span>
+            )}
             {statusBadge}
           </div>
         </button>
@@ -257,11 +258,14 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
               transition={TWEEN_COLLAPSE}
               className="overflow-hidden"
             >
-              <div className="relative group/output border-t border-white/[0.06] bg-[#09090B]">
+              <div className="relative group/output border-t border-[var(--border-subtle)] bg-[var(--bg-code)]">
                 <div className="absolute top-1.5 right-2 z-10 opacity-0 group-hover/output:opacity-100 transition-opacity">
-                  <CopyButton text={item.content} className="bg-[#121216]/90 border border-white/[0.08]" />
+                  <CopyButton
+                    text={item.content}
+                    className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+                  />
                 </div>
-                <pre className="m-0 px-3 py-2 font-mono-code text-[11.5px] leading-5 text-zinc-300 max-h-60 overflow-auto whitespace-pre-wrap break-words select-text">
+                <pre className="m-0 px-3 py-2 font-mono-code text-[11.5px] leading-5 text-[var(--text-secondary)] max-h-60 overflow-auto whitespace-pre-wrap break-words select-text">
                   {item.content}
                 </pre>
               </div>
@@ -271,7 +275,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
       </div>
 
       {item.diff && <DiffCard diff={item.diff} />}
-    </motion.div>
+    </div>
   );
 };
 
@@ -303,20 +307,15 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
 
   if (isWarning) {
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={SPRING_SMOOTH}
-        className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 select-text"
-      >
+      <div className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-3 py-2 text-xs text-[var(--status-warning-text)] select-text">
         <div className="flex items-start gap-2">
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <div className="min-w-0 space-y-0.5">
             <div className="font-medium">{summary}</div>
-            {stopInfo.detail && <div className="text-[11px] text-amber-200/80">{stopInfo.detail}</div>}
+            {stopInfo.detail && <div className="text-[11px] opacity-85">{stopInfo.detail}</div>}
           </div>
         </div>
-      </motion.div>
+      </div>
     );
   }
 
@@ -325,15 +324,15 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono-code text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.04] transition-colors text-left"
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono-code text-[var(--text-faint)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] transition-colors text-left"
         title={stopInfo.detail || 'Click to inspect turn stop diagnostics'}
       >
-        <Info className="w-3 h-3 shrink-0 text-zinc-500" />
+        <Info className="w-3 h-3 shrink-0" />
         <span className="truncate">{summary}</span>
       </button>
       {expanded && (
-        <div className="mt-1.5 rounded-lg border border-white/[0.07] bg-[#111114] px-3 py-2 text-[11px] font-mono-code text-zinc-400 space-y-0.5 select-text">
-          {stopInfo.detail && <div className="text-zinc-300">{stopInfo.detail}</div>}
+        <div className="mt-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] font-mono-code text-[var(--text-muted)] space-y-0.5 select-text">
+          {stopInfo.detail && <div className="text-[var(--text-secondary)]">{stopInfo.detail}</div>}
           <div>
             reason={stopInfo.reason} · finish_reason={stopInfo.finishReason ?? 'none'}
             {stopInfo.rawFinishReason && stopInfo.rawFinishReason !== stopInfo.finishReason
@@ -342,8 +341,8 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
             {stopInfo.sawDone !== undefined ? ` · saw_done=${String(stopInfo.sawDone)}` : ''}
           </div>
           <div>
-            steps={stopInfo.steps} · tool_calls={stopInfo.toolCalls} · continuations={stopInfo.continuations} ·
-            empty_retries={stopInfo.emptyRetries}
+            steps={stopInfo.steps} · tool_calls={stopInfo.toolCalls} · continuations=
+            {stopInfo.continuations} · empty_retries={stopInfo.emptyRetries}
             {stopInfo.provider ? ` · provider=${stopInfo.provider}` : ''}
           </div>
         </div>
@@ -387,7 +386,6 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el || !isNearBottomRef.current) return;
-    // Use instant scroll during active streaming to prevent smooth-scroll jank
     const hasRunning = turns.some((t) => t.status === 'running');
     el.scrollTo({
       top: el.scrollHeight,
@@ -398,47 +396,36 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
   if (!workspace) {
     return (
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={SPRING_SMOOTH}
         className="flex-1 flex flex-col items-center justify-center p-8 text-center"
       >
-        <div className="relative mb-5">
-          <motion.div
-            aria-hidden="true"
-            animate={{ scale: [1, 1.12, 1], opacity: [0.25, 0.45, 0.25] }}
-            transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
-            className="absolute -inset-3 rounded-3xl bg-gradient-to-tr from-pink-500/25 to-purple-500/25 blur-xl"
-          />
-          <motion.div
-            initial={{ scale: 0.85, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={SPRING_GENTLE}
-            whileHover={{ scale: 1.06, rotate: 2 }}
-            className="relative"
-          >
-            <OpenmiLogo size={54} />
-          </motion.div>
-        </div>
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-          Open a project workspace
+        <motion.div
+          initial={{ scale: 0.9, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={SPRING_GENTLE}
+          className="mb-5"
+        >
+          <OpenmiLogo size={48} />
+        </motion.div>
+        <h1 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+          Open a project folder
         </h1>
-        <p className="mt-2 max-w-md text-sm text-zinc-400 leading-relaxed">
-          Lock <span className="text-pink-400 font-medium">PathGuard</span> to a local folder on
-          your machine. Openmi reads <span className="font-mono-code text-zinc-300">OPENMI.md</span>,
-          streams live diffs, and saves exact-byte <span className="font-mono-code text-purple-400">/undo</span> checkpoints.
+        <p className="mt-2 max-w-md text-[13.5px] text-[var(--text-muted)] leading-relaxed">
+          Lock PathGuard to a local folder on your machine. Openmi reads{' '}
+          <span className="font-mono-code text-[var(--text-secondary)]">OPENMI.md</span>, streams
+          live diffs, and saves exact-byte{' '}
+          <span className="font-mono-code text-[var(--text-secondary)]">/undo</span> checkpoints.
         </p>
-        <motion.button
+        <button
           type="button"
-          whileHover={{ scale: 1.03 }}
-          whileTap={{ scale: 0.96 }}
-          transition={SPRING_SNAPPY}
           onClick={onPickWorkspace}
-          className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 shadow-[0_0_24px_rgba(236,72,153,0.22)]"
+          className="mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-[var(--accent-primary-text)] transition-colors"
         >
           <FolderOpen className="w-4 h-4" />
-          Choose Folder
-        </motion.button>
+          Choose folder
+        </button>
       </motion.div>
     );
   }
@@ -452,52 +439,43 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
 
     return (
       <motion.div
-        initial={{ opacity: 0, y: 10 }}
+        initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={SPRING_SMOOTH}
         className="flex-1 flex flex-col items-center justify-center p-8 text-center"
       >
-        <motion.div
-          initial={{ scale: 0.88, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={SPRING_GENTLE}
-          whileHover={{ scale: 1.06 }}
-          className="mb-4"
-        >
-          <OpenmiLogo size={46} />
-        </motion.div>
-        <h2 className="text-lg font-medium text-zinc-100">{workspace.name}</h2>
-        <p className="text-xs font-mono-code text-zinc-500 mt-1 max-w-lg truncate">
-          {workspace.path}
-        </p>
-        {workspace.instructionFiles.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.92 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ ...SPRING_SNAPPY, delay: 0.08 }}
-            className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] bg-purple-500/10 border border-purple-500/25 text-purple-300"
-          >
-            <Sparkles className="w-3 h-3" />
-            Loaded {workspace.instructionFiles.join(' & ')}
-          </motion.div>
-        )}
+        <div className="mb-4">
+          <OpenmiLogo size={42} />
+        </div>
+        <h2 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+          Let&apos;s build
+        </h2>
+        <div className="mt-2 inline-flex items-center gap-2 text-xs text-[var(--text-muted)]">
+          <span className="font-medium text-[var(--text-secondary)]">{workspace.name}</span>
+          {workspace.instructionFiles.length > 0 && (
+            <>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1 font-mono-code text-[11px] px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <FileText className="w-3 h-3" />
+                {workspace.instructionFiles.join(', ')}
+              </span>
+            </>
+          )}
+        </div>
 
         <motion.div
           variants={staggerContainer}
           initial="hidden"
           animate="visible"
-          className="mt-7 grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl w-full"
+          className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl w-full"
         >
           {suggestions.map((s) => (
             <motion.button
               key={s}
               type="button"
               variants={staggerItem}
-              whileHover={{ y: -3, scale: 1.015, borderColor: 'rgba(236, 72, 153, 0.45)' }}
-              whileTap={{ scale: 0.98 }}
-              transition={SPRING_SNAPPY}
               onClick={() => onQuickPrompt(s)}
-              className="p-3.5 rounded-xl border border-white/[0.07] bg-[#111114] hover:bg-[#15151A] text-left text-xs text-zinc-300 leading-relaxed transition-colors"
+              className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] hover:border-[var(--border-strong)] text-left text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] leading-relaxed transition-colors"
             >
               {s}
             </motion.button>
@@ -512,54 +490,43 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6"
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-7"
       >
         {turns.map((turn) => (
           <motion.div
             key={turn.turnId}
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={SPRING_SMOOTH}
-            className="max-w-4xl mx-auto space-y-3 min-w-0"
+            className="max-w-3xl mx-auto space-y-3 min-w-0"
           >
-            {/* User Prompt Bubble */}
-            <div className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#111114] px-4 py-3">
-              <div className="text-[13.5px] text-zinc-100 whitespace-pre-wrap break-words min-w-0 leading-relaxed select-text">
-                {turn.prompt}
+            {/* User Prompt Bubble (Codex Style) */}
+            <div className="flex justify-end">
+              <div className="max-w-[85%] rounded-2xl bg-[var(--bg-bubble)] border border-[var(--border-subtle)] px-4 py-2.5">
+                <div className="text-[14px] text-[var(--text-primary)] whitespace-pre-wrap break-words leading-relaxed select-text">
+                  {turn.prompt}
+                </div>
               </div>
-              <span className="text-[10px] font-mono-code text-zinc-500 shrink-0 pt-0.5">
-                {turn.model}
-              </span>
             </div>
 
-            {/* Streaming Action Items */}
-            <div className="pl-1 space-y-2 min-w-0">
+            {/* Streaming Action Items & Assistant Prose */}
+            <div className="space-y-1.5 min-w-0">
               {turn.items.map((item) => (
                 <ItemCard key={item.itemId} item={item} />
               ))}
 
               {turn.status === 'running' && turn.statusMessage ? (
-                <motion.div
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={SPRING_SMOOTH}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200"
-                >
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-xs text-[var(--status-warning-text)]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span>{turn.statusMessage}</span>
-                </motion.div>
+                </div>
               ) : (
                 turn.status === 'running' &&
                 turn.items.length === 0 && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={SPRING_SMOOTH}
-                    className="flex items-center gap-2 py-2 text-xs text-zinc-400"
-                  >
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-pink-400 shrink-0" />
-                    <span>Openmi is thinking…</span>
-                  </motion.div>
+                  <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-muted)]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>Thinking…</span>
+                  </div>
                 )
               )}
             </div>
@@ -568,24 +535,24 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
             <AnimatePresence>
               {turn.status === 'paused' && (
                 <motion.div
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={SPRING_SMOOTH}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-purple-500/35 bg-purple-500/10 text-xs text-purple-200"
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)]"
                 >
-                  <PauseCircle className="w-4 h-4 text-purple-400 shrink-0" />
+                  <PauseCircle className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
                   <span>
                     Run paused for takeover. Type an instruction below to redirect, or click{' '}
-                    <strong>Resume</strong>.
+                    <strong className="text-[var(--text-primary)]">Resume</strong>.
                   </span>
                 </motion.div>
               )}
             </AnimatePresence>
 
             {turn.status === 'cancelled' && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] text-[11px] text-zinc-400">
-                <XCircle className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-muted)]">
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   Stopped by user
                   {turn.stopInfo && turn.stopInfo.steps > 0
@@ -600,24 +567,23 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
             )}
 
             {turn.status === 'error' && turn.error && (
-              <motion.div
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={SPRING_SMOOTH}
-                className="px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200 whitespace-pre-wrap break-words select-text space-y-1.5"
-              >
+              <div className="px-3.5 py-2.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-xs text-[var(--status-danger-text)] whitespace-pre-wrap break-words select-text space-y-1.5">
                 <div>{turn.error}</div>
                 {turn.stopInfo && (
-                  <div className="text-[11px] font-mono-code text-rose-300/75">
+                  <div className="text-[11px] font-mono-code opacity-80">
                     reason={turn.stopInfo.reason}
-                    {turn.stopInfo.finishReason ? ` · finish_reason=${turn.stopInfo.finishReason}` : ''}
-                    {turn.stopInfo.sawDone !== undefined ? ` · saw_done=${String(turn.stopInfo.sawDone)}` : ''}
+                    {turn.stopInfo.finishReason
+                      ? ` · finish_reason=${turn.stopInfo.finishReason}`
+                      : ''}
+                    {turn.stopInfo.sawDone !== undefined
+                      ? ` · saw_done=${String(turn.stopInfo.sawDone)}`
+                      : ''}
                     {` · steps=${turn.stopInfo.steps} · tools=${turn.stopInfo.toolCalls}`}
                     {turn.stopInfo.continuations > 0 ? ` · cont=${turn.stopInfo.continuations}` : ''}
                     {turn.stopInfo.provider ? ` · ${turn.stopInfo.provider}` : ''}
                   </div>
                 )}
-              </motion.div>
+              </div>
             )}
 
             {turn.status === 'success' && turn.stopInfo && (
@@ -625,28 +591,23 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
             )}
 
             {turn.checkpoints.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 {turn.checkpoints.map((cp) => (
-                  <motion.button
+                  <button
                     key={cp.checkpointId}
                     type="button"
                     disabled={undoDisabled}
-                    initial={{ opacity: 0, scale: 0.9 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    whileHover={undoDisabled ? undefined : { scale: 1.04 }}
-                    whileTap={undoDisabled ? undefined : { scale: 0.95 }}
-                    transition={SPRING_SNAPPY}
                     onClick={() => onUndoCheckpoint(cp.checkpointId)}
                     title={
                       undoDisabled
                         ? 'Pause or stop the AI before undoing'
                         : `Restore exact bytes before: ${cp.summary}`
                     }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-[#111114] hover:bg-pink-500/15 disabled:opacity-40 disabled:cursor-not-allowed border border-white/[0.1] hover:border-pink-500/40 text-zinc-200 hover:text-pink-200 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                   >
-                    <History className="w-3 h-3 text-pink-400" />
-                    <span>/undo {cp.files[0]}</span>
-                  </motion.button>
+                    <History className="w-3 h-3 text-[var(--text-muted)]" />
+                    <span className="font-mono-code text-[11.5px]">/undo {cp.files[0]}</span>
+                  </button>
                 ))}
               </div>
             )}
@@ -654,19 +615,20 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
         ))}
       </div>
 
-      {/* Floating Jump-to-Latest Button when scrolled up */}
+      {/* Floating Jump-to-Latest Button */}
       <AnimatePresence>
         {showJumpToBottom && (
           <motion.button
             type="button"
-            initial={{ opacity: 0, y: 10, scale: 0.94 }}
+            initial={{ opacity: 0, y: 8, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.94 }}
+            exit={{ opacity: 0, y: 6, scale: 0.96 }}
             transition={SPRING_SNAPPY}
             onClick={() => scrollToBottom(true)}
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-zinc-100 bg-[#16161B]/95 hover:bg-[#1E1E26] backdrop-blur-md border border-pink-500/35 shadow-[0_6px_24px_rgba(0,0,0,0.5)] transition-colors"
+            style={{ boxShadow: 'var(--shadow-popover)' }}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-strong)] transition-colors"
           >
-            <ArrowDown className="w-3.5 h-3.5 text-pink-400" />
+            <ArrowDown className="w-3.5 h-3.5" />
             <span>Jump to latest</span>
           </motion.button>
         )}

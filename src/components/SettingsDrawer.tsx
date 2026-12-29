@@ -5,11 +5,14 @@ import {
   ExternalLink,
   KeyRound,
   LogOut,
+  Monitor,
+  Moon,
   Plus,
   RefreshCw,
   Save,
   Server,
   Sparkles,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +25,7 @@ import type {
   McpServerStatus,
   OpenmiConfig,
 } from '../types/openmi';
+import type { ThemePreference } from '../hooks/useTheme';
 import { EASE_OUT_EXPO, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 
 interface SettingsDrawerProps {
@@ -31,6 +35,8 @@ interface SettingsDrawerProps {
   cloudCredits: CloudCredits | null;
   freePoolPct: number | null;
   cloudProviders: CloudProviderInfo[];
+  themePreference: ThemePreference;
+  onChangeTheme: (next: ThemePreference) => void;
   onClose: () => void;
   onSaveConfig: (next: OpenmiConfig) => Promise<OpenmiConfig>;
   onRefreshCloud: () => Promise<void>;
@@ -51,6 +57,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   cloudCredits,
   freePoolPct,
   cloudProviders,
+  themePreference,
+  onChangeTheme,
   onClose,
   onSaveConfig,
   onRefreshCloud,
@@ -288,7 +296,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
           onClick={onClose}
-          className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-[2px]"
+          className="fixed inset-0 z-40 flex justify-end bg-[var(--bg-overlay)] backdrop-blur-[2px]"
         >
           <motion.div
             key="settings-panel"
@@ -297,24 +305,55 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             exit={{ x: '100%', transition: { duration: 0.2, ease: EASE_OUT_EXPO } }}
             transition={SPRING_SMOOTH}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg h-full bg-[#111114] border-l border-white/[0.08] flex flex-col shadow-2xl"
+            className="w-full max-w-lg h-full bg-[var(--bg-elevated)] border-l border-[var(--border-subtle)] flex flex-col shadow-2xl"
           >
             {/* Header */}
-            <div className="h-12 px-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
-              <span className="text-sm font-semibold text-zinc-100">Settings, BYOK & Cloud</span>
-              <motion.button
+            <div className="h-12 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
+              <span className="text-sm font-semibold text-[var(--text-primary)]">Settings</span>
+              <button
                 type="button"
-                whileHover={{ scale: 1.08 }}
-                whileTap={{ scale: 0.92 }}
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
+                aria-label="Close settings"
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
               >
                 <X className="w-4 h-4" />
-              </motion.button>
+              </button>
+            </div>
+
+            {/* Appearance Selector (Codex Style) */}
+            <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">Appearance</span>
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                {(
+                  [
+                    { id: 'system', label: 'System', icon: Monitor },
+                    { id: 'dark', label: 'Dark', icon: Moon },
+                    { id: 'light', label: 'Light', icon: Sun },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = themePreference === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onChangeTheme(item.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Tabs */}
-            <div className="px-4 pt-3 pb-2 flex items-center gap-1.5 border-b border-white/[0.06]">
+            <div className="px-4 pt-2.5 pb-2 flex items-center gap-1.5 border-b border-[var(--border-subtle)] shrink-0">
               {[
                 { id: 'byok' as const, label: 'Local BYOK', icon: KeyRound },
                 { id: 'cloud' as const, label: 'Openmi Cloud', icon: Cloud },
@@ -328,14 +367,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     type="button"
                     onClick={() => setTab(t.id)}
                     className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                      active ? 'text-zinc-100' : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
+                      active
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                     }`}
                   >
                     {active && (
                       <motion.span
                         layoutId="settings-tab-pill"
                         transition={SPRING_SNAPPY}
-                        className="absolute inset-0 rounded-lg bg-gradient-to-r from-pink-500/20 to-purple-500/20 border border-pink-500/35"
+                        className="absolute inset-0 rounded-lg bg-[var(--bg-surface-active)] border border-[var(--border-strong)]"
                       />
                     )}
                     <Icon className="relative z-10 w-3.5 h-3.5" />
@@ -349,7 +390,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {tab === 'byok' && (
             <>
-              <div className="text-[11px] font-mono-code text-zinc-500 bg-[#09090B] border border-white/[0.06] rounded-lg px-3 py-2">
+              <div className="text-[11px] font-mono-code text-[var(--text-faint)] bg-[var(--bg-app)] border border-[var(--border-subtle)] rounded-lg px-3 py-2">
                 Stored locally in: {draft.configPath}
               </div>
 
@@ -365,8 +406,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       onClick={() => setSelectedProvider(id)}
                       className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
                         active
-                          ? 'bg-pink-500/15 border-pink-500/45 text-pink-200'
-                          : 'bg-[#09090B] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                          ? 'bg-[var(--bg-surface-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                          : 'bg-[var(--bg-app)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {p.name}
@@ -379,22 +420,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
 
               {/* Selected Provider Form */}
-              <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-3">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="text-sm font-medium text-zinc-100">{activeProv.name}</div>
-                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <div className="text-sm font-medium text-[var(--text-primary)]">{activeProv.name}</div>
+                  <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={activeProv.enabled}
                       onChange={(e) => updateProviderField('enabled', e.target.checked)}
-                      className="accent-pink-500"
+                      className="accent-[var(--text-primary)]"
                     />
                     Enabled
                   </label>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                     API Key {selectedProvider === 'ollama' ? '(optional for local Ollama)' : ''}
                   </label>
                   <input
@@ -402,34 +443,34 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     value={activeProv.apiKey}
                     onChange={(e) => updateProviderField('apiKey', e.target.value)}
                     placeholder={selectedProvider === 'ollama' ? 'ollama' : 'sk-...'}
-                    className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code text-zinc-100"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code text-[var(--text-primary)]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Base URL</label>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Base URL</label>
                   <input
                     type="text"
                     value={activeProv.baseUrl}
                     onChange={(e) => updateProviderField('baseUrl', e.target.value)}
                     placeholder="https://api.openai.com/v1"
-                    className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code text-zinc-100"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code text-[var(--text-primary)]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Default Model</label>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Default Model</label>
                   <input
                     type="text"
                     value={activeProv.defaultModel}
                     onChange={(e) => updateProviderField('defaultModel', e.target.value)}
                     placeholder="gpt-4.1"
-                    className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code text-zinc-100"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code text-[var(--text-primary)]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                     Available Models (comma-separated)
                   </label>
                   <input
@@ -444,7 +485,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           .filter(Boolean)
                       )
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code text-zinc-100"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code text-[var(--text-primary)]"
                   />
                 </div>
 
@@ -452,7 +493,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleSaveByok(false)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 transition-colors"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-active)] text-[var(--text-primary)] transition-colors"
                   >
                     <Save className="w-3.5 h-3.5" />
                     Save config.toml
@@ -460,7 +501,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleSaveByok(true)}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 transition-all"
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] transition-all"
                   >
                     Save & Use Provider
                   </button>
@@ -472,29 +513,29 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           {tab === 'cloud' && (
             <div className="space-y-4">
               {!cloudAuth.signedIn ? (
-                <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-3.5">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 space-y-3.5">
                   {/* OAuth PKCE Buttons (openmi://auth-callback) */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => void handleOAuth('google')}
-                      className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium bg-[#111114] hover:bg-white/[0.07] border border-white/[0.09] text-zinc-100 transition-colors"
+                      className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] border border-white/[0.09] text-[var(--text-primary)] transition-colors"
                     >
                       Continue with Google
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleOAuth('github')}
-                      className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium bg-[#111114] hover:bg-white/[0.07] border border-white/[0.09] text-zinc-100 transition-colors"
+                      className="flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] border border-white/[0.09] text-[var(--text-primary)] transition-colors"
                     >
                       Continue with GitHub
                     </button>
                   </div>
 
                   <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-zinc-600">
-                    <div className="flex-1 h-px bg-white/[0.07]" />
+                    <div className="flex-1 h-px bg-[var(--bg-surface-active)]" />
                     <span>or</span>
-                    <div className="flex-1 h-px bg-white/[0.07]" />
+                    <div className="flex-1 h-px bg-[var(--bg-surface-active)]" />
                   </div>
 
                   <form onSubmit={handleCloudAuth} className="space-y-3">
@@ -515,8 +556,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           }}
                           className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                             authMode === m
-                              ? 'bg-pink-500/20 text-pink-200 border border-pink-500/40'
-                              : 'text-zinc-400 hover:text-zinc-200'
+                              ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] border border-[var(--border-strong)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
                           {label}
@@ -526,7 +567,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
                     {authMode === 'quick' ? (
                       <div>
-                        <label className="block text-[11px] text-zinc-400 mb-1">
+                        <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                           8-Character Quick Login Code (from openmi.space/dashboard)
                         </label>
                         <input
@@ -535,38 +576,38 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           value={quickCode}
                           onChange={(e) => setQuickCode(e.target.value)}
                           placeholder="ABCD-1234"
-                          className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code uppercase text-zinc-100"
+                          className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code uppercase text-[var(--text-primary)]"
                         />
                       </div>
                     ) : (
                       <>
                         <div>
-                          <label className="block text-[11px] text-zinc-400 mb-1">Email</label>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">Email</label>
                           <input
                             type="email"
                             required
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
                             placeholder="you@example.com"
-                            className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
+                            className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs text-[var(--text-primary)]"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-zinc-400 mb-1">Password</label>
+                          <label className="block text-[11px] text-[var(--text-muted)] mb-1">Password</label>
                           <input
                             type="password"
                             required
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             placeholder="••••••••"
-                            className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
+                            className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs text-[var(--text-primary)]"
                           />
                         </div>
                       </>
                     )}
 
                     {authError && (
-                      <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                      <div className="text-xs text-[var(--status-danger-text)] bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] rounded-lg px-3 py-2">
                         {authError}
                       </div>
                     )}
@@ -574,7 +615,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     <button
                       type="submit"
                       disabled={authBusy}
-                      className="w-full py-2 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 disabled:opacity-50"
+                      className="w-full py-2 rounded-lg text-xs font-medium text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] disabled:opacity-50"
                     >
                       {authBusy
                         ? 'Connecting...'
@@ -589,12 +630,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               ) : (
                 <>
                   {/* Signed-In Account & Token Wallet */}
-                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-3">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <div>
-                        <div className="text-xs font-medium text-zinc-100">{cloudAuth.email}</div>
-                        <div className="text-[11px] text-zinc-500 mt-0.5 uppercase tracking-wider">
-                          Plan: <span className="text-pink-300">{cloudCredits?.plan ?? 'free'}</span>
+                        <div className="text-xs font-medium text-[var(--text-primary)]">{cloudAuth.email}</div>
+                        <div className="text-[11px] text-[var(--text-faint)] mt-0.5 uppercase tracking-wider">
+                          Plan: <span className="text-[var(--text-primary)]">{cloudCredits?.plan ?? 'free'}</span>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -602,7 +643,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           type="button"
                           onClick={() => void onRefreshCloud()}
                           title="Refresh balance"
-                          className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300"
+                          className="p-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-active)] text-[var(--text-secondary)]"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                         </button>
@@ -610,7 +651,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           type="button"
                           onClick={() => void handleSignOut()}
                           title="Sign out"
-                          className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-rose-500/20 text-zinc-300 hover:text-rose-200"
+                          className="p-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-rose-500/20 text-[var(--text-secondary)] hover:text-[var(--status-danger-text)]"
                         >
                           <LogOut className="w-3.5 h-3.5" />
                         </button>
@@ -619,15 +660,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
                     {cloudCredits && (
                       <div className="grid grid-cols-2 gap-2 pt-1">
-                        <div className="p-2.5 rounded-lg bg-[#111114] border border-white/[0.06]">
-                          <div className="text-[10px] uppercase text-zinc-500">Spendable Quota</div>
-                          <div className="text-sm font-semibold text-zinc-100 mt-0.5">
+                        <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                          <div className="text-[10px] uppercase text-[var(--text-faint)]">Spendable Quota</div>
+                          <div className="text-sm font-semibold text-[var(--text-primary)] mt-0.5">
                             {formatUnits(cloudCredits.spendableUnits)}
                           </div>
                         </div>
-                        <div className="p-2.5 rounded-lg bg-[#111114] border border-white/[0.06]">
-                          <div className="text-[10px] uppercase text-zinc-500">Wallet Coins</div>
-                          <div className="text-sm font-semibold text-purple-300 mt-0.5">
+                        <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                          <div className="text-[10px] uppercase text-[var(--text-faint)]">Wallet Coins</div>
+                          <div className="text-sm font-semibold text-[var(--text-secondary)] mt-0.5">
                             {cloudCredits.walletCredit}
                           </div>
                         </div>
@@ -637,12 +678,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     {freePoolPct !== null && (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-400">Free Pool Availability</span>
-                          <span className="font-mono-code text-pink-300">{freePoolPct}%</span>
+                          <span className="text-[var(--text-muted)]">Free Pool Availability</span>
+                          <span className="font-mono-code text-[var(--text-primary)]">{freePoolPct}%</span>
                         </div>
-                        <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                        <div className="h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
                           <div
-                            className="h-full bg-gradient-to-r from-pink-500 to-purple-500"
+                            className="h-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)]"
                             style={{ width: `${Math.min(100, Math.max(0, freePoolPct))}%` }}
                           />
                         </div>
@@ -656,7 +697,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           cloudCredits?.payUrl || 'https://www.openmi.space/pay'
                         )
                       }
-                      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 transition-colors"
+                      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-active)] text-[var(--text-primary)] transition-colors"
                     >
                       Top Up / Manage Plan on openmi.space
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -664,16 +705,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </div>
 
                   {/* Cloud-Synced BYOK Providers */}
-                  <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-2.5">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-zinc-200">
+                      <span className="text-xs font-medium text-[var(--text-primary)]">
                         Cloud-Synced BYOK Providers
                       </span>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setShowAddCloudByok((v) => !v)}
-                          className="text-[11px] text-purple-300 hover:underline flex items-center gap-1"
+                          className="text-[11px] text-[var(--text-secondary)] hover:underline flex items-center gap-1"
                         >
                           <Plus className="w-3 h-3" /> Add
                         </button>
@@ -682,7 +723,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           onClick={() =>
                             void window.openmi.openExternal('https://www.openmi.space/provider')
                           }
-                          className="text-[11px] text-pink-300 hover:underline flex items-center gap-1"
+                          className="text-[11px] text-[var(--text-primary)] hover:underline flex items-center gap-1"
                         >
                           Web <ExternalLink className="w-3 h-3" />
                         </button>
@@ -692,7 +733,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     {showAddCloudByok && (
                       <form
                         onSubmit={handleAddCloudByok}
-                        className="p-3 rounded-lg bg-[#111114] border border-white/[0.08] space-y-2"
+                        className="p-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2"
                       >
                         <div className="grid grid-cols-2 gap-2">
                           <input
@@ -701,7 +742,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                             value={cbName}
                             onChange={(e) => setCbName(e.target.value)}
                             placeholder="Label (e.g. My OpenAI)"
-                            className="px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs text-zinc-100"
+                            className="px-2.5 py-1.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
                           />
                           <select
                             value={cbPreset}
@@ -719,7 +760,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                               };
                               setCbBaseUrl(urls[p] ?? '');
                             }}
-                            className="px-2 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs text-zinc-100"
+                            className="px-2 py-1.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
                           >
                             <option value="openai">OpenAI</option>
                             <option value="openrouter">OpenRouter</option>
@@ -736,7 +777,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           value={cbBaseUrl}
                           onChange={(e) => setCbBaseUrl(e.target.value)}
                           placeholder="Base URL"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs font-mono-code text-zinc-100"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs font-mono-code text-[var(--text-primary)]"
                         />
                         <input
                           type="password"
@@ -744,19 +785,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                           value={cbApiKey}
                           onChange={(e) => setCbApiKey(e.target.value)}
                           placeholder="API Key (encrypted server-side)"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs font-mono-code text-zinc-100"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs font-mono-code text-[var(--text-primary)]"
                         />
                         <input
                           type="text"
                           value={cbModels}
                           onChange={(e) => setCbModels(e.target.value)}
                           placeholder="Models (comma-separated)"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-[#09090B] border border-white/[0.08] text-xs font-mono-code text-zinc-100"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-subtle)] text-xs font-mono-code text-[var(--text-primary)]"
                         />
                         <button
                           type="submit"
                           disabled={cbBusy}
-                          className="px-3 py-1.5 rounded-md text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 disabled:opacity-50"
+                          className="px-3 py-1.5 rounded-md text-xs font-medium text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] disabled:opacity-50"
                         >
                           {cbBusy ? 'Syncing...' : 'Save to Openmi Cloud'}
                         </button>
@@ -764,20 +805,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     )}
 
                     {cloudProviders.length === 0 ? (
-                      <div className="text-xs text-zinc-500">
+                      <div className="text-xs text-[var(--text-faint)]">
                         No cloud-synced BYOK providers yet.
                       </div>
                     ) : (
                       cloudProviders.map((cp) => (
                         <div
                           key={cp.id}
-                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.06]"
+                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
                         >
                           <div className="min-w-0">
-                            <div className="text-xs font-medium text-zinc-200 truncate">
+                            <div className="text-xs font-medium text-[var(--text-primary)] truncate">
                               {cp.name}
                             </div>
-                            <div className="text-[10px] font-mono-code text-zinc-500 truncate">
+                            <div className="text-[10px] font-mono-code text-[var(--text-faint)] truncate">
                               {cp.apiKeyHint || cp.baseUrl}
                             </div>
                           </div>
@@ -787,7 +828,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                               await window.openmi.cloudDeleteProvider(cp.id);
                               await onRefreshCloud();
                             }}
-                            className="p-1 rounded text-zinc-500 hover:text-rose-300 hover:bg-rose-500/15"
+                            className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)]"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -802,14 +843,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {tab === 'mcp' && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-white/[0.08] bg-[#09090B] p-4 space-y-2.5">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <div className="text-xs font-medium text-zinc-200">Add MCP Stdio Server</div>
+                  <div className="text-xs font-medium text-[var(--text-primary)]">Add MCP Stdio Server</div>
                   <button
                     type="button"
                     disabled={mcpSyncing}
                     onClick={() => void handleSyncMcp()}
-                    className="inline-flex items-center gap-1 text-[11px] text-purple-300 hover:text-purple-200 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-secondary)] disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3 h-3 ${mcpSyncing ? 'animate-spin' : ''}`} />
                     Reconnect
@@ -820,26 +861,26 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
                   placeholder="Server name (e.g. filesystem)"
-                  className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs text-zinc-100"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs text-[var(--text-primary)]"
                 />
                 <input
                   type="text"
                   value={mcpCommand}
                   onChange={(e) => setMcpCommand(e.target.value)}
                   placeholder="Command (e.g. npx)"
-                  className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code text-zinc-100"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code text-[var(--text-primary)]"
                 />
                 <input
                   type="text"
                   value={mcpArgs}
                   onChange={(e) => setMcpArgs(e.target.value)}
                   placeholder="Args (e.g. -y @modelcontextprotocol/server-github)"
-                  className="w-full px-3 py-2 rounded-lg bg-[#111114] border border-white/[0.08] focus:border-pink-500/60 focus:outline-none text-xs font-mono-code text-zinc-100"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-xs font-mono-code text-[var(--text-primary)]"
                 />
                 <button
                   type="button"
                   onClick={() => void handleAddMcp()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)]"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add & Connect
@@ -848,7 +889,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
               <div className="space-y-2">
                 {draft.mcpServers.length === 0 ? (
-                  <div className="text-xs text-zinc-500 px-1">
+                  <div className="text-xs text-[var(--text-faint)] px-1">
                     No MCP servers configured in ~/.openmi/config.toml.
                   </div>
                 ) : (
@@ -856,22 +897,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     const st = mcpStatuses.find((s) => s.id === srv.id);
                     const badge =
                       st?.status === 'connected' ? (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--status-success-bg)] text-[var(--status-success-text)] border border-[var(--status-success-border)]">
                           connected · {st.toolCount} tools
                         </span>
                       ) : st?.status === 'error' ? (
                         <span
                           title={st.error}
-                          className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] border border-[var(--status-danger-border)]"
                         >
                           error
                         </span>
                       ) : st?.status === 'connecting' ? (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-active)] text-[var(--text-secondary)]">
                           connecting...
                         </span>
                       ) : (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)]">
                           offline
                         </span>
                       );
@@ -879,14 +920,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     return (
                       <div
                         key={srv.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#09090B] border border-white/[0.08]"
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-subtle)]"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-zinc-200">{srv.name}</span>
+                            <span className="text-xs font-medium text-[var(--text-primary)]">{srv.name}</span>
                             {badge}
                           </div>
-                          <div className="text-[11px] font-mono-code text-zinc-500 truncate mt-0.5">
+                          <div className="text-[11px] font-mono-code text-[var(--text-faint)] truncate mt-0.5">
                             {srv.command} {srv.args.join(' ')}
                           </div>
                           {st?.error && (
@@ -898,7 +939,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleDeleteMcp(srv.id)}
-                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/15 shrink-0"
+                          className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -912,17 +953,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
 
             {/* Footer with Re-run Setup Wizard */}
-            <div className="px-4 py-3 border-t border-white/[0.08] bg-[#0D0D10] flex items-center justify-between shrink-0">
-              <span className="text-[11px] text-zinc-500">Need to reconfigure onboarding?</span>
+            <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-code)] flex items-center justify-between shrink-0">
+              <span className="text-[11px] text-[var(--text-faint)]">Need to reconfigure onboarding?</span>
               <motion.button
                 type="button"
                 whileHover={{ scale: 1.03 }}
                 whileTap={{ scale: 0.96 }}
                 transition={SPRING_SNAPPY}
                 onClick={onRerunSetup}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-pink-200 bg-pink-500/12 hover:bg-pink-500/20 border border-pink-500/30 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface-active)] hover:bg-[var(--bg-surface-active)] border border-[var(--border-strong)] transition-colors"
               >
-                <Sparkles className="w-3.5 h-3.5 text-pink-400" />
+                <Sparkles className="w-3.5 h-3.5 text-[var(--text-primary)]" />
                 Re-run Setup
               </motion.button>
             </div>

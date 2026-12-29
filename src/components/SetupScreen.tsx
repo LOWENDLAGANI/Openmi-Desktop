@@ -82,7 +82,7 @@ const PERMISSION_CARDS: Array<{
     title: 'Read-Only',
     description: 'Inspect files, search symbols, and explain architecture. Never edits or runs commands.',
     icon: Shield,
-    accent: 'text-zinc-300',
+    accent: 'text-[var(--text-secondary)]',
   },
   {
     id: 'ask',
@@ -90,14 +90,14 @@ const PERMISSION_CARDS: Array<{
     badge: 'Recommended',
     description: 'Preview live diffs and approve every file edit, delete, or terminal command before it runs.',
     icon: ShieldAlert,
-    accent: 'text-pink-400',
+    accent: 'text-[var(--text-primary)]',
   },
   {
     id: 'trusted',
     title: 'Trusted Local',
     description: 'Autonomous edits and commands inside your locked folder, backed by exact-byte /undo checkpoints.',
     icon: ShieldCheck,
-    accent: 'text-purple-400',
+    accent: 'text-[var(--text-secondary)]',
   },
 ];
 
@@ -284,7 +284,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0, scale: 0.985, transition: { duration: 0.22, ease: EASE_OUT_EXPO } }}
-      className="h-screen w-screen flex flex-col bg-[#09090B] text-zinc-100 overflow-hidden relative select-none"
+      className="h-screen w-screen flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)] overflow-hidden relative select-none"
     >
       {/* Animated Ambient Gradient Backdrop */}
       <motion.div
@@ -297,13 +297,13 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
       />
 
       {/* Frameless Top Bar with Window Controls */}
-      <header className="h-12 shrink-0 px-4 flex items-center justify-between border-b border-white/[0.06] bg-[#0B0B0E]/80 backdrop-blur-md app-drag relative z-10">
+      <header className="h-12 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-code)]/80 backdrop-blur-md app-drag relative z-10">
         <div className="flex items-center gap-2.5 app-no-drag">
           <OpenmiLogo size={22} />
-          <span className="text-xs font-semibold tracking-tight text-zinc-200">
+          <span className="text-xs font-semibold tracking-tight text-[var(--text-primary)]">
             Openmi Desktop
           </span>
-          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-pink-500/12 border border-pink-500/25 text-pink-300">
+          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-surface-active)] border border-[var(--border-strong)] text-[var(--text-primary)]">
             Setup
           </span>
         </div>
@@ -324,23 +324,23 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   <motion.span
                     layoutId="setup-step-pill"
                     transition={SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-full bg-white/[0.08] border border-pink-500/35"
+                    className="absolute inset-0 rounded-full bg-[var(--bg-surface-active)] border border-[var(--border-strong)]"
                   />
                 )}
                 <span
                   className={`relative z-10 w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-semibold transition-colors ${
                     isDone
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      ? 'bg-emerald-500/20 text-[var(--status-success-text)] border border-emerald-500/40'
                       : isCurrent
-                        ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white'
-                        : 'bg-white/[0.06] text-zinc-500'
+                        ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] text-white'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-faint)]'
                   }`}
                 >
                   {isDone ? <Check className="w-2.5 h-2.5" /> : idx + 1}
                 </span>
                 <span
                   className={`relative z-10 ${
-                    isCurrent ? 'text-zinc-100' : isDone ? 'text-zinc-300' : 'text-zinc-500'
+                    isCurrent ? 'text-[var(--text-primary)]' : isDone ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
                   }`}
                 >
                   {s.label}
@@ -356,7 +356,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
             type="button"
             onClick={() => void window.openmi.windowMinimize()}
             aria-label="Minimize"
-            className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.07] transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
@@ -364,7 +364,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
             type="button"
             onClick={() => void window.openmi.windowMaximize()}
             aria-label="Maximize"
-            className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.07] transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
           >
             <Square className="w-3 h-3" />
           </button>
@@ -372,7 +372,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
             type="button"
             onClick={() => void window.openmi.windowClose()}
             aria-label="Close"
-            className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:text-white hover:bg-rose-500/80 transition-colors"
+            className="w-7 h-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-white hover:bg-rose-500/80 transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -380,9 +380,9 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
       </header>
 
       {/* Progress Bar */}
-      <div className="h-[2px] w-full bg-white/[0.04] relative z-10 overflow-hidden">
+      <div className="h-[2px] w-full bg-[var(--bg-surface)] relative z-10 overflow-hidden">
         <motion.div
-          className="h-full bg-gradient-to-r from-pink-500 via-fuchsia-500 to-purple-500"
+          className="h-full bg-[var(--accent-primary)]"
           initial={false}
           animate={{ width: `${((step + 1) / STEPS.length) * 100}%` }}
           transition={SPRING_SMOOTH}
@@ -410,7 +410,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                     aria-hidden="true"
                     animate={{ scale: [1, 1.12, 1], opacity: [0.35, 0.6, 0.35] }}
                     transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
-                    className="absolute -inset-4 rounded-3xl bg-gradient-to-tr from-pink-500/30 to-purple-500/30 blur-2xl"
+                    className="absolute -inset-4 rounded-3xl bg-[var(--bg-surface)] blur-2xl"
                   />
                   <motion.div
                     initial={{ scale: 0.78, opacity: 0, rotate: -6 }}
@@ -431,7 +431,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   <h1 className="text-3xl font-bold tracking-tight bg-gradient-to-r from-white via-zinc-100 to-zinc-400 bg-clip-text text-transparent">
                     Welcome to Openmi Desktop
                   </h1>
-                  <p className="mt-3 max-w-lg mx-auto text-sm text-zinc-400 leading-relaxed">
+                  <p className="mt-3 max-w-lg mx-auto text-sm text-[var(--text-muted)] leading-relaxed">
                     Your local-first Windows AI coding agent. Let&apos;s connect an AI model, set your
                     PathGuard safety level, and pick your first project folder in under a minute.
                   </p>
@@ -449,13 +449,13 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                       icon: Lock,
                       title: 'PathGuard Sandbox',
                       desc: 'Every file read, edit, and command stays strictly inside your chosen folder.',
-                      color: 'text-pink-400',
+                      color: 'text-[var(--text-primary)]',
                     },
                     {
                       icon: History,
                       title: 'Exact-Byte /undo',
                       desc: 'Automatic snapshots before every edit—instant rollback without needing Git.',
-                      color: 'text-purple-400',
+                      color: 'text-[var(--text-secondary)]',
                     },
                     {
                       icon: Sparkles,
@@ -471,13 +471,13 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         variants={staggerItem}
                         whileHover={{ y: -3, borderColor: 'rgba(236, 72, 153, 0.35)' }}
                         transition={SPRING_SNAPPY}
-                        className="p-4 rounded-2xl border border-white/[0.08] bg-[#111114]/90 backdrop-blur-sm"
+                        className="p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/90 backdrop-blur-sm"
                       >
-                        <div className="w-8 h-8 rounded-xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center mb-3">
+                        <div className="w-8 h-8 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center mb-3">
                           <Icon className={`w-4 h-4 ${feat.color}`} />
                         </div>
-                        <div className="text-xs font-semibold text-zinc-100">{feat.title}</div>
-                        <p className="mt-1 text-[11.5px] text-zinc-400 leading-relaxed">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">{feat.title}</div>
+                        <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
                           {feat.desc}
                         </p>
                       </motion.div>
@@ -497,7 +497,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                     whileTap={{ scale: 0.97 }}
                     transition={SPRING_SNAPPY}
                     onClick={() => goTo(1)}
-                    className="group inline-flex items-center gap-2.5 px-7 py-3 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 shadow-[0_0_32px_rgba(236,72,153,0.3)]"
+                    className="group inline-flex items-center gap-2.5 px-7 py-3 rounded-xl text-sm font-semibold text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] "
                   >
                     <span>Get Started</span>
                     <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
@@ -505,7 +505,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleFinish()}
-                    className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors"
+                    className="text-xs text-[var(--text-faint)] hover:text-[var(--text-secondary)] transition-colors"
                   >
                     Skip setup and go straight to workspace
                   </button>
@@ -525,17 +525,17 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                 className="space-y-5"
               >
                 <div className="text-center">
-                  <h2 className="text-2xl font-bold tracking-tight text-zinc-100">
+                  <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
                     Connect Your AI Engine
                   </h2>
-                  <p className="mt-1.5 text-xs text-zinc-400">
+                  <p className="mt-1.5 text-xs text-[var(--text-muted)]">
                     Sign in with Openmi Cloud for managed models, or configure a local BYOK API key.
                     You can switch anytime.
                   </p>
                 </div>
 
                 {/* Segmented Switcher */}
-                <div className="mx-auto max-w-sm p-1 rounded-xl bg-[#111114] border border-white/[0.08] grid grid-cols-2 gap-1">
+                <div className="mx-auto max-w-sm p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] grid grid-cols-2 gap-1">
                   {[
                     { id: 'cloud' as const, label: 'Openmi Cloud', icon: Cloud },
                     { id: 'byok' as const, label: 'Local BYOK', icon: KeyRound },
@@ -553,13 +553,13 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                           <motion.span
                             layoutId="setup-ai-mode"
                             transition={SPRING_SNAPPY}
-                            className="absolute inset-0 rounded-lg bg-gradient-to-r from-pink-500/20 to-purple-500/20 border border-pink-500/35"
+                            className="absolute inset-0 rounded-lg bg-[var(--bg-surface-active)] border border-[var(--border-strong)]"
                           />
                         )}
                         <Icon
-                          className={`relative z-10 w-3.5 h-3.5 ${active ? 'text-pink-300' : 'text-zinc-500'}`}
+                          className={`relative z-10 w-3.5 h-3.5 ${active ? 'text-[var(--text-primary)]' : 'text-[var(--text-faint)]'}`}
                         />
-                        <span className={`relative z-10 ${active ? 'text-zinc-100' : 'text-zinc-400'}`}>
+                        <span className={`relative z-10 ${active ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}`}>
                           {item.label}
                         </span>
                       </button>
@@ -568,7 +568,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                 </div>
 
                 {/* Tab Content */}
-                <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5 shadow-xl">
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-xl">
                   <AnimatePresence mode="wait">
                     {aiTab === 'cloud' ? (
                       <motion.div
@@ -580,15 +580,15 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         className="space-y-4"
                       >
                         {cloudAuth.signedIn ? (
-                          <div className="flex items-center gap-3.5 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                          <div className="flex items-center gap-3.5 p-4 rounded-xl bg-[var(--status-success-bg)] border border-[var(--status-success-border)]">
                             <div className="w-10 h-10 rounded-xl bg-emerald-500/20 flex items-center justify-center shrink-0">
                               <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                             </div>
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-emerald-200">
+                              <div className="text-sm font-semibold text-[var(--status-success-text)]">
                                 Connected to Openmi Cloud
                               </div>
-                              <div className="text-xs text-zinc-400 truncate mt-0.5">
+                              <div className="text-xs text-[var(--text-muted)] truncate mt-0.5">
                                 {cloudAuth.email || 'Signed in and ready'}
                               </div>
                             </div>
@@ -596,7 +596,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         ) : (
                           <>
                             {/* Auth sub-tabs */}
-                            <div className="flex items-center gap-1.5 border-b border-white/[0.06] pb-3">
+                            <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] pb-3">
                               {[
                                 { id: 'oauth' as const, label: 'Google / GitHub' },
                                 { id: 'email' as const, label: 'Email & Password' },
@@ -611,8 +611,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                   }}
                                   className={`px-3 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
                                     authSubMode === t.id
-                                      ? 'bg-white/[0.09] text-zinc-100'
-                                      : 'text-zinc-500 hover:text-zinc-300'
+                                      ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)]'
+                                      : 'text-[var(--text-faint)] hover:text-[var(--text-secondary)]'
                                   }`}
                                 >
                                   {t.label}
@@ -622,7 +622,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
 
                             {authSubMode === 'oauth' && (
                               <div className="space-y-3">
-                                <p className="text-xs text-zinc-400">
+                                <p className="text-xs text-[var(--text-muted)]">
                                   Sign in with one click in your browser. Openmi Desktop will
                                   automatically catch the callback.
                                 </p>
@@ -632,7 +632,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                     whileHover={{ scale: 1.02 }}
                                     whileTap={{ scale: 0.98 }}
                                     onClick={() => void handleOAuth('google')}
-                                    className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#09090B] hover:bg-white/[0.06] border border-white/[0.1] text-xs font-medium text-zinc-100 transition-colors"
+                                    className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[var(--bg-app)] hover:bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] transition-colors"
                                   >
                                     Continue with Google
                                   </motion.button>
@@ -641,7 +641,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                     whileHover={{ scale: 1.02 }}
                                     whileTap={{ scale: 0.98 }}
                                     onClick={() => void handleOAuth('github')}
-                                    className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#09090B] hover:bg-white/[0.06] border border-white/[0.1] text-xs font-medium text-zinc-100 transition-colors"
+                                    className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[var(--bg-app)] hover:bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] transition-colors"
                                   >
                                     Continue with GitHub
                                   </motion.button>
@@ -658,7 +658,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                     value={email}
                                     onChange={(e) => setEmail(e.target.value)}
                                     placeholder="you@example.com"
-                                    className="w-full rounded-xl bg-[#09090B] border border-white/[0.1] focus:border-pink-500/60 focus:outline-none px-3 py-2 text-xs text-zinc-100"
+                                    className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none px-3 py-2 text-xs text-[var(--text-primary)]"
                                   />
                                   <input
                                     type="password"
@@ -666,14 +666,14 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder="Password"
-                                    className="w-full rounded-xl bg-[#09090B] border border-white/[0.1] focus:border-pink-500/60 focus:outline-none px-3 py-2 text-xs text-zinc-100"
+                                    className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none px-3 py-2 text-xs text-[var(--text-primary)]"
                                   />
                                 </div>
                                 <div className="flex items-center justify-between">
                                   <button
                                     type="button"
                                     onClick={() => setIsSignUp((v) => !v)}
-                                    className="text-[11px] text-zinc-400 hover:text-pink-300 transition-colors"
+                                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
                                   >
                                     {isSignUp
                                       ? 'Already have an account? Sign in'
@@ -684,7 +684,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                     disabled={authBusy}
                                     whileHover={{ scale: 1.02 }}
                                     whileTap={{ scale: 0.98 }}
-                                    className="px-4 py-2 rounded-xl text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 disabled:opacity-50"
+                                    className="px-4 py-2 rounded-xl text-xs font-medium text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] disabled:opacity-50"
                                   >
                                     {authBusy ? 'Working...' : isSignUp ? 'Create Account' : 'Sign In'}
                                   </motion.button>
@@ -694,14 +694,14 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
 
                             {authSubMode === 'quick' && (
                               <form onSubmit={(e) => void handleCloudFormSubmit(e)} className="space-y-3">
-                                <p className="text-xs text-zinc-400">
+                                <p className="text-xs text-[var(--text-muted)]">
                                   Generate a 6-character quick login code from{' '}
                                   <button
                                     type="button"
                                     onClick={() =>
                                       void window.openmi.openExternal('https://www.openmi.space/dashboard')
                                     }
-                                    className="text-pink-400 hover:underline"
+                                    className="text-[var(--text-primary)] hover:underline"
                                   >
                                     openmi.space/dashboard
                                   </button>{' '}
@@ -714,14 +714,14 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                     value={quickCode}
                                     onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
                                     placeholder="ABC123"
-                                    className="flex-1 rounded-xl bg-[#09090B] border border-white/[0.1] focus:border-pink-500/60 focus:outline-none px-3 py-2 text-xs font-mono-code tracking-widest text-zinc-100"
+                                    className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none px-3 py-2 text-xs font-mono-code tracking-widest text-[var(--text-primary)]"
                                   />
                                   <motion.button
                                     type="submit"
                                     disabled={authBusy}
                                     whileHover={{ scale: 1.02 }}
                                     whileTap={{ scale: 0.98 }}
-                                    className="px-4 py-2 rounded-xl text-xs font-medium text-white bg-gradient-to-r from-pink-500 to-purple-500 disabled:opacity-50"
+                                    className="px-4 py-2 rounded-xl text-xs font-medium text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] disabled:opacity-50"
                                   >
                                     {authBusy ? 'Verifying...' : 'Verify Code'}
                                   </motion.button>
@@ -730,7 +730,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                             )}
 
                             {authError && (
-                              <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                              <div className="px-3 py-2 rounded-lg bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] text-xs text-[var(--status-danger-text)]">
                                 {authError}
                               </div>
                             )}
@@ -757,15 +757,15 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                 onClick={() => handleSelectProvider(p.id)}
                                 className={`relative px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
                                   active
-                                    ? 'text-zinc-100'
-                                    : 'text-zinc-400 hover:text-zinc-200 bg-[#09090B] border border-white/[0.06]'
+                                    ? 'text-[var(--text-primary)]'
+                                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] bg-[var(--bg-app)] border border-[var(--border-subtle)]'
                                 }`}
                               >
                                 {active && (
                                   <motion.span
                                     layoutId="setup-byok-pill"
                                     transition={SPRING_SNAPPY}
-                                    className="absolute inset-0 rounded-lg bg-pink-500/20 border border-pink-500/40"
+                                    className="absolute inset-0 rounded-lg bg-[var(--bg-surface-active)] border border-[var(--border-strong)]"
                                   />
                                 )}
                                 <span className="relative z-10">{p.label}</span>
@@ -776,7 +776,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
 
                         <div className="space-y-3">
                           <div>
-                            <label className="block text-[11px] text-zinc-400 mb-1">
+                            <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                               API Key {selectedProv === 'ollama' && '(optional for local Ollama)'}
                             </label>
                             <div className="relative">
@@ -790,12 +790,12 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                 placeholder={
                                   selectedProv === 'ollama' ? 'ollama' : 'sk-... (stays local on your PC)'
                                 }
-                                className="w-full rounded-xl bg-[#09090B] border border-white/[0.1] focus:border-pink-500/60 focus:outline-none px-3 py-2 pr-9 text-xs font-mono-code text-zinc-100"
+                                className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none px-3 py-2 pr-9 text-xs font-mono-code text-[var(--text-primary)]"
                               />
                               <button
                                 type="button"
                                 onClick={() => setShowKey((v) => !v)}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
                               >
                                 {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                               </button>
@@ -804,7 +804,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <div>
-                              <label className="block text-[11px] text-zinc-400 mb-1">Base URL</label>
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">Base URL</label>
                               <input
                                 type="text"
                                 value={baseUrl}
@@ -813,11 +813,11 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                   setByokSaved(false);
                                 }}
                                 placeholder="https://api.openai.com/v1"
-                                className="w-full rounded-xl bg-[#09090B] border border-white/[0.1] focus:border-pink-500/60 focus:outline-none px-3 py-2 text-xs font-mono-code text-zinc-100"
+                                className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none px-3 py-2 text-xs font-mono-code text-[var(--text-primary)]"
                               />
                             </div>
                             <div>
-                              <label className="block text-[11px] text-zinc-400 mb-1">
+                              <label className="block text-[11px] text-[var(--text-muted)] mb-1">
                                 Default Model
                               </label>
                               <input
@@ -828,13 +828,13 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                                   setByokSaved(false);
                                 }}
                                 placeholder="gpt-4.1"
-                                className="w-full rounded-xl bg-[#09090B] border border-white/[0.1] focus:border-pink-500/60 focus:outline-none px-3 py-2 text-xs font-mono-code text-zinc-100"
+                                className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none px-3 py-2 text-xs font-mono-code text-[var(--text-primary)]"
                               />
                             </div>
                           </div>
 
                           <div className="flex items-center justify-between pt-1">
-                            <span className="text-[11px] text-zinc-500">
+                            <span className="text-[11px] text-[var(--text-faint)]">
                               Saved to <span className="font-mono-code">~/.openmi/config.toml</span>
                             </span>
                             <motion.button
@@ -844,8 +844,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                               onClick={() => void handleSaveByok()}
                               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium transition-colors ${
                                 byokSaved
-                                  ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
-                                  : 'bg-gradient-to-r from-pink-500 to-purple-500 text-white'
+                                  ? 'bg-emerald-500/20 border border-emerald-500/40 text-[var(--status-success-text)]'
+                                  : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] text-white'
                               }`}
                             >
                               {byokSaved ? (
@@ -878,10 +878,10 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                 className="space-y-5"
               >
                 <div className="text-center">
-                  <h2 className="text-2xl font-bold tracking-tight text-zinc-100">
+                  <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
                     Choose Your PathGuard Mode
                   </h2>
-                  <p className="mt-1.5 text-xs text-zinc-400">
+                  <p className="mt-1.5 text-xs text-[var(--text-muted)]">
                     Control how much autonomy Openmi has inside your workspace. You can toggle this
                     anytime from the top bar.
                   </p>
@@ -907,15 +907,15 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         onClick={() => void handleSelectPermission(card.id)}
                         className={`relative w-full text-left p-4 rounded-2xl border transition-colors flex items-start gap-4 ${
                           active
-                            ? 'border-pink-500/50 bg-[#15121B] shadow-[0_0_24px_rgba(236,72,153,0.12)]'
-                            : 'border-white/[0.08] bg-[#111114] hover:border-white/[0.16]'
+                            ? 'border-[var(--border-strong)] bg-[#15121B] '
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-white/[0.16]'
                         }`}
                       >
                         <div
                           className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                             active
-                              ? 'bg-pink-500/15 border-pink-500/35'
-                              : 'bg-[#09090B] border-white/[0.07]'
+                              ? 'bg-[var(--bg-surface-active)] border-[var(--border-strong)]'
+                              : 'bg-[var(--bg-app)] border-[var(--border-subtle)]'
                           }`}
                         >
                           <Icon className={`w-5 h-5 ${card.accent}`} />
@@ -923,14 +923,14 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
 
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold text-zinc-100">{card.title}</span>
+                            <span className="text-sm font-semibold text-[var(--text-primary)]">{card.title}</span>
                             {card.badge && (
-                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-pink-500/15 border border-pink-500/30 text-pink-300">
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--bg-surface-active)] border border-[var(--border-strong)] text-[var(--text-primary)]">
                                 {card.badge}
                               </span>
                             )}
                           </div>
-                          <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
+                          <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">
                             {card.description}
                           </p>
                         </div>
@@ -938,8 +938,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         <div
                           className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-1 transition-colors ${
                             active
-                              ? 'bg-gradient-to-r from-pink-500 to-purple-500 border-transparent text-white'
-                              : 'border-white/[0.15] bg-transparent'
+                              ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] border-transparent text-white'
+                              : 'border-[var(--border-strong)] bg-transparent'
                           }`}
                         >
                           {active && (
@@ -971,17 +971,17 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                 className="space-y-5"
               >
                 <div className="text-center">
-                  <h2 className="text-2xl font-bold tracking-tight text-zinc-100">
+                  <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
                     Pick Your Project Workspace
                   </h2>
-                  <p className="mt-1.5 text-xs text-zinc-400">
+                  <p className="mt-1.5 text-xs text-[var(--text-muted)]">
                     Lock PathGuard to a folder on your machine. Openmi will automatically load{' '}
-                    <span className="font-mono-code text-zinc-300">OPENMI.md</span> or{' '}
-                    <span className="font-mono-code text-zinc-300">AGENTS.md</span> if present.
+                    <span className="font-mono-code text-[var(--text-secondary)]">OPENMI.md</span> or{' '}
+                    <span className="font-mono-code text-[var(--text-secondary)]">AGENTS.md</span> if present.
                   </p>
                 </div>
 
-                <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-6 text-center space-y-4">
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 text-center space-y-4">
                   <AnimatePresence mode="wait">
                     {workspace ? (
                       <motion.div
@@ -992,17 +992,17 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         transition={SPRING_SMOOTH}
                         className="flex flex-col items-center"
                       >
-                        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center mb-3">
+                        <div className="w-12 h-12 rounded-2xl bg-[var(--status-success-bg)] border border-[var(--status-success-border)] flex items-center justify-center mb-3">
                           <CheckCircle2 className="w-6 h-6 text-emerald-400" />
                         </div>
-                        <div className="text-base font-semibold text-zinc-100">
+                        <div className="text-base font-semibold text-[var(--text-primary)]">
                           {workspace.name}
                         </div>
-                        <div className="text-xs font-mono-code text-zinc-400 mt-1 max-w-md truncate">
+                        <div className="text-xs font-mono-code text-[var(--text-muted)] mt-1 max-w-md truncate">
                           {workspace.path}
                         </div>
                         {workspace.instructionFiles.length > 0 && (
-                          <div className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] bg-purple-500/12 border border-purple-500/30 text-purple-300">
+                          <div className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] bg-[var(--bg-surface-active)] border border-[var(--border-strong)] text-[var(--text-secondary)]">
                             <Sparkles className="w-3 h-3" />
                             Detected {workspace.instructionFiles.join(' & ')}
                           </div>
@@ -1010,7 +1010,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => void onPickWorkspace()}
-                          className="mt-4 text-xs text-pink-400 hover:text-pink-300 transition-colors"
+                          className="mt-4 text-xs text-[var(--text-primary)] hover:text-[var(--text-primary)] transition-colors"
                         >
                           Choose a different folder
                         </button>
@@ -1027,9 +1027,9 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                         <motion.div
                           whileHover={{ scale: 1.06, rotate: -3 }}
                           transition={SPRING_SNAPPY}
-                          className="w-14 h-14 rounded-2xl bg-gradient-to-br from-pink-500/15 to-purple-500/15 border border-pink-500/30 flex items-center justify-center mb-4"
+                          className="w-14 h-14 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] flex items-center justify-center mb-4"
                         >
-                          <FolderOpen className="w-7 h-7 text-pink-400" />
+                          <FolderOpen className="w-7 h-7 text-[var(--text-primary)]" />
                         </motion.div>
                         <motion.button
                           type="button"
@@ -1037,12 +1037,12 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                           whileTap={{ scale: 0.97 }}
                           transition={SPRING_SNAPPY}
                           onClick={() => void onPickWorkspace()}
-                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 shadow-[0_0_24px_rgba(236,72,153,0.25)]"
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] "
                         >
                           <FolderOpen className="w-4 h-4" />
                           Choose Project Folder
                         </motion.button>
-                        <p className="mt-2.5 text-[11px] text-zinc-500">
+                        <p className="mt-2.5 text-[11px] text-[var(--text-faint)]">
                           You can also pick a folder later from the top bar.
                         </p>
                       </motion.div>
@@ -1050,8 +1050,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   </AnimatePresence>
 
                   {config.recentWorkspaces.length > 0 && (
-                    <div className="pt-4 border-t border-white/[0.06] text-left">
-                      <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 mb-2">
+                    <div className="pt-4 border-t border-[var(--border-subtle)] text-left">
+                      <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)] mb-2">
                         Recent Folders
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -1068,11 +1068,11 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                               title={folder}
                               className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs border transition-colors ${
                                 isCurrent
-                                  ? 'border-purple-500/40 bg-purple-500/10 text-purple-200'
-                                  : 'border-white/[0.06] bg-[#09090B] hover:border-white/[0.15] text-zinc-300'
+                                  ? 'border-[var(--border-strong)] bg-[var(--bg-surface-active)] text-[var(--text-secondary)]'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-app)] hover:border-[var(--border-strong)] text-[var(--text-secondary)]'
                               }`}
                             >
-                              <Folder className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                              <Folder className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0" />
                               <span className="truncate">{folderName}</span>
                             </motion.button>
                           );
@@ -1095,14 +1095,14 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
             transition={SPRING_SMOOTH}
-            className="h-16 shrink-0 px-6 border-t border-white/[0.06] bg-[#0B0B0E]/85 backdrop-blur-md flex items-center justify-between relative z-10"
+            className="h-16 shrink-0 px-6 border-t border-[var(--border-subtle)] bg-[var(--bg-code)]/85 backdrop-blur-md flex items-center justify-between relative z-10"
           >
             <motion.button
               type="button"
               whileHover={{ x: -2 }}
               whileTap={{ scale: 0.97 }}
               onClick={() => goTo(step - 1)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back
@@ -1114,7 +1114,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => goTo(step + 1)}
-                    className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors px-2 py-1"
+                    className="text-xs text-[var(--text-faint)] hover:text-[var(--text-secondary)] transition-colors px-2 py-1"
                   >
                     Skip
                   </button>
@@ -1124,7 +1124,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                     whileTap={{ scale: 0.97 }}
                     transition={SPRING_SNAPPY}
                     onClick={() => goTo(step + 1)}
-                    className="group inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 shadow-[0_0_20px_rgba(236,72,153,0.22)]"
+                    className="group inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)] "
                   >
                     <span>Continue</span>
                     <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
@@ -1138,7 +1138,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                   whileTap={{ scale: 0.97 }}
                   transition={SPRING_SNAPPY}
                   onClick={() => void handleFinish()}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-400 hover:to-purple-400 shadow-[0_0_28px_rgba(236,72,153,0.3)] disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-semibold text-white bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] !text-[var(--accent-primary-text)]  disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{finishing ? 'Launching...' : 'Launch Openmi'}</span>

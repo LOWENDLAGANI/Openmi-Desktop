@@ -118,14 +118,14 @@ const CodeBlock: React.FC<{ code: string; language?: string }> = ({ code, langua
   };
 
   return (
-    <div className="my-3 rounded-xl border border-white/[0.08] bg-[#0B0B0E] overflow-hidden shadow-[0_2px_12px_rgba(0,0,0,0.28)]">
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#121216] border-b border-white/[0.06]">
+    <div className="my-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)] overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[var(--bg-code-header)] border-b border-[var(--border-subtle)]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[11px] font-medium text-zinc-300 tracking-wide">
+          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
             {displayLang}
           </span>
           {lineCount > 1 && (
-            <span className="text-[10.5px] font-mono-code text-zinc-500">
+            <span className="text-[10.5px] font-mono-code text-[var(--text-muted)]">
               {lineCount} lines
             </span>
           )}
@@ -137,8 +137,8 @@ const CodeBlock: React.FC<{ code: string; language?: string }> = ({ code, langua
             title={wrapLines ? 'Disable line wrap' : 'Wrap long lines'}
             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] transition-colors ${
               wrapLines
-                ? 'bg-pink-500/15 text-pink-300 border border-pink-500/30'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] border border-transparent'
+                ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
             }`}
           >
             <WrapText className="w-3 h-3" />
@@ -146,12 +146,12 @@ const CodeBlock: React.FC<{ code: string; language?: string }> = ({ code, langua
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
           >
             {copied ? (
               <>
-                <Check className="w-3 h-3 text-emerald-400" />
-                <span className="text-emerald-300">Copied</span>
+                <Check className="w-3 h-3 text-[var(--status-success-text)]" />
+                <span className="text-[var(--status-success-text)]">Copied</span>
               </>
             ) : (
               <>
@@ -199,7 +199,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           <h1
             className={`${
               compact ? 'text-[14px]' : 'text-[17px]'
-            } font-semibold tracking-tight text-zinc-50 mt-5 mb-2.5 pb-1.5 border-b border-white/[0.08]`}
+            } font-semibold tracking-tight text-[var(--text-primary)] mt-5 mb-2.5 pb-1.5 border-b border-[var(--border-subtle)]`}
           >
             {children}
           </h1>
@@ -208,7 +208,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           <h2
             className={`${
               compact ? 'text-[13.5px]' : 'text-[15.5px]'
-            } font-semibold tracking-tight text-zinc-100 mt-4 mb-2 pb-1 border-b border-white/[0.06]`}
+            } font-semibold tracking-tight text-[var(--text-primary)] mt-4 mb-2 pb-1 border-b border-[var(--border-subtle)]`}
           >
             {children}
           </h2>
@@ -217,19 +217,23 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           <h3
             className={`${
               compact ? 'text-[13px]' : 'text-[14px]'
-            } font-semibold text-zinc-100 mt-3.5 mb-1.5`}
+            } font-semibold text-[var(--text-primary)] mt-3.5 mb-1.5`}
           >
             {children}
           </h3>
         ),
         h4: ({ children }) => (
-          <h4 className="text-[13.5px] font-semibold text-zinc-200 mt-3 mb-1">{children}</h4>
+          <h4 className="text-[13.5px] font-semibold text-[var(--text-primary)] mt-3 mb-1">
+            {children}
+          </h4>
         ),
         h5: ({ children }) => (
-          <h5 className="text-[13px] font-medium text-zinc-200 mt-2.5 mb-1">{children}</h5>
+          <h5 className="text-[13px] font-medium text-[var(--text-secondary)] mt-2.5 mb-1">
+            {children}
+          </h5>
         ),
         h6: ({ children }) => (
-          <h6 className="text-[12.5px] font-medium text-zinc-400 uppercase tracking-wider mt-2.5 mb-1">
+          <h6 className="text-[12.5px] font-medium text-[var(--text-muted)] uppercase tracking-wider mt-2.5 mb-1">
             {children}
           </h6>
         ),
@@ -239,56 +243,66 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           </p>
         ),
         ul: ({ children }) => (
-          <ul className="my-2 pl-5 list-disc space-y-1 marker:text-pink-400/75">{children}</ul>
+          <ul className="my-2 pl-5 list-disc space-y-1 marker:text-[var(--text-muted)]">
+            {children}
+          </ul>
         ),
         ol: ({ children }) => (
-          <ol className="my-2 pl-5 list-decimal space-y-1 marker:text-zinc-400">{children}</ol>
+          <ol className="my-2 pl-5 list-decimal space-y-1 marker:text-[var(--text-muted)]">
+            {children}
+          </ol>
         ),
         li: ({ children }) => (
           <li className="leading-[1.65] pl-0.5 [&>p]:my-1 break-words">{children}</li>
         ),
         blockquote: ({ children }) => (
-          <blockquote className="my-3 pl-3.5 pr-3 py-2 border-l-2 border-pink-500/60 bg-white/[0.025] rounded-r-lg text-zinc-300 [&>p]:my-1">
+          <blockquote className="my-3 pl-3.5 pr-3 py-2 border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface)] rounded-r-lg text-[var(--text-secondary)] [&>p]:my-1">
             {children}
           </blockquote>
         ),
-        hr: () => <hr className="my-4 border-0 border-t border-white/[0.08]" />,
+        hr: () => <hr className="my-4 border-0 border-t border-[var(--border-subtle)]" />,
         strong: ({ children }) => (
-          <strong className="font-semibold text-zinc-50">{children}</strong>
+          <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>
         ),
-        em: ({ children }) => <em className="italic text-zinc-200">{children}</em>,
-        del: ({ children }) => <del className="line-through text-zinc-500">{children}</del>,
+        em: ({ children }) => <em className="italic text-[var(--text-secondary)]">{children}</em>,
+        del: ({ children }) => (
+          <del className="line-through text-[var(--text-muted)]">{children}</del>
+        ),
         a: ({ href, children }) => (
           <a
             href={href}
             onClick={(e) => openExternalLink(href, e)}
             title={href}
-            className="inline-flex items-center gap-0.5 text-pink-400 hover:text-pink-300 underline decoration-pink-500/40 hover:decoration-pink-400 underline-offset-2 transition-colors break-all"
+            className="inline-flex items-center gap-0.5 text-[var(--text-primary)] underline decoration-[var(--border-strong)] hover:decoration-[var(--text-primary)] underline-offset-2 transition-colors break-all"
           >
             <span>{children}</span>
             {href && /^https?:\/\//i.test(href) && (
-              <ExternalLink className="w-3 h-3 inline shrink-0 opacity-70" />
+              <ExternalLink className="w-3 h-3 inline shrink-0 opacity-65" />
             )}
           </a>
         ),
         table: ({ children }) => (
-          <div className="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0D0D10]">
+          <div className="my-3 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]">
             <table className="w-full border-collapse text-left text-[12.5px]">{children}</table>
           </div>
         ),
         thead: ({ children }) => (
-          <thead className="bg-[#141419] border-b border-white/[0.08] text-zinc-200">
+          <thead className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] text-[var(--text-primary)]">
             {children}
           </thead>
         ),
         tbody: ({ children }) => (
-          <tbody className="divide-y divide-white/[0.05] text-zinc-300">{children}</tbody>
+          <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-secondary)]">
+            {children}
+          </tbody>
         ),
         tr: ({ children }) => (
-          <tr className="hover:bg-white/[0.02] transition-colors">{children}</tr>
+          <tr className="hover:bg-[var(--bg-surface)] transition-colors">{children}</tr>
         ),
         th: ({ children }) => (
-          <th className="px-3 py-2 font-semibold text-zinc-200 whitespace-nowrap">{children}</th>
+          <th className="px-3 py-2 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+            {children}
+          </th>
         ),
         td: ({ children }) => <td className="px-3 py-2 align-top break-words">{children}</td>,
         input: ({ checked, type }) => {
@@ -298,7 +312,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
                 type="checkbox"
                 checked={Boolean(checked)}
                 readOnly
-                className="mr-1.5 align-middle accent-pink-500 rounded cursor-default"
+                className="mr-1.5 align-middle rounded cursor-default"
               />
             );
           }
@@ -319,7 +333,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           }
 
           return (
-            <code className="font-mono-code text-[12px] px-1.5 py-[1px] rounded-[5px] bg-white/[0.07] border border-white/[0.08] text-pink-200/95 break-words">
+            <code className="font-mono-code text-[12px] px-1.5 py-[1px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] break-words">
               {children}
             </code>
           );
@@ -332,8 +346,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       <div
         className={`openmi-markdown select-text ${
           compact
-            ? 'text-xs text-zinc-400'
-            : 'text-[13.5px] text-zinc-100'
+            ? 'text-xs text-[var(--text-secondary)]'
+            : 'text-[14px] text-[var(--text-primary)]'
         }`}
       >
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
@@ -344,7 +358,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
             aria-label="Streaming response"
             animate={{ opacity: [1, 0.2, 1] }}
             transition={{ duration: 0.85, repeat: Infinity, ease: 'easeInOut' }}
-            className="inline-block w-1.5 h-4 ml-1 align-middle bg-pink-500 rounded-sm"
+            className="inline-block w-1.5 h-4 ml-1 align-middle bg-[var(--text-primary)] rounded-sm"
           />
         )}
       </div>
