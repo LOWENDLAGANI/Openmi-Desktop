@@ -19,7 +19,6 @@ import type {
   WorkspaceInfo,
 } from '../types/openmi';
 import { formatDesktopUiError } from '../lib/errorFormat';
-import { findReusableEmptySession } from '../lib/sessionReuse';
 
 export interface ActiveTurnSummary {
   sessionId: string;
@@ -212,13 +211,8 @@ export function useOpenmi() {
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
 
-  const turnsRef = useRef<FeedTurn[]>([]);
-  turnsRef.current = turns;
-
   const activeTurnRef = useRef<ActiveTurnSummary | null>(null);
   activeTurnRef.current = activeTurn;
-
-  const creatingSessionRef = useRef(false);
 
   const isRunning = activeTurn !== null;
   const isPaused = Boolean(activeTurn?.paused);
@@ -404,50 +398,12 @@ export function useOpenmi() {
     };
   }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
 
-  const openOrCreateEmptySession = useCallback(
-    async (ws: WorkspaceInfo, options?: { skipCreateIfAlreadyBlank?: boolean }) => {
-      if (creatingSessionRef.current) return;
-      creatingSessionRef.current = true;
-      try {
-        const latestSessions = await window.openmi.listSessions();
-        setSessions(latestSessions);
-
-        const reusable = findReusableEmptySession({
-          sessions: latestSessions,
-          workspacePath: ws.path,
-          activeSessionId: activeSessionRef.current,
-          activeSessionHasTurns: turnsRef.current.length > 0,
-          runningSessionId: activeTurnRef.current?.sessionId ?? null,
-        });
-
-        if (reusable) {
-          setActiveSessionId(reusable.sessionId);
-          activeSessionRef.current = reusable.sessionId;
-          setTurns([]);
-          setCheckpoints([]);
-          return;
-        }
-
-        if (
-          options?.skipCreateIfAlreadyBlank &&
-          !activeSessionRef.current &&
-          turnsRef.current.length === 0
-        ) {
-          return;
-        }
-
-        const created = await window.openmi.createSession(ws.path, `Session · ${ws.name}`);
-        setActiveSessionId(created.sessionId);
-        activeSessionRef.current = created.sessionId;
-        setTurns([]);
-        setCheckpoints([]);
-        await refreshSessions();
-      } finally {
-        creatingSessionRef.current = false;
-      }
-    },
-    [refreshSessions]
-  );
+  const resetToDraftSession = useCallback(() => {
+    setActiveSessionId(null);
+    activeSessionRef.current = null;
+    setTurns([]);
+    setCheckpoints([]);
+  }, []);
 
   const pickWorkspace = useCallback(async () => {
     if (activeTurnRef.current) {
@@ -459,9 +415,9 @@ export function useOpenmi() {
     setWorkspace(ws);
     const cfg = await window.openmi.getConfig();
     setConfig(cfg);
-    await openOrCreateEmptySession(ws);
+    resetToDraftSession();
     showToast(`Locked PathGuard to ${ws.name}`);
-  }, [openOrCreateEmptySession, showToast]);
+  }, [resetToDraftSession, showToast]);
 
   const openWorkspace = useCallback(
     async (folderPath: string) => {
@@ -474,12 +430,12 @@ export function useOpenmi() {
         setWorkspace(ws);
         const cfg = await window.openmi.getConfig();
         setConfig(cfg);
-        await openOrCreateEmptySession(ws);
+        resetToDraftSession();
       } catch (err) {
         showToast(formatDesktopUiError(err, 'Failed to open folder'));
       }
     },
-    [openOrCreateEmptySession, showToast]
+    [resetToDraftSession, showToast]
   );
 
   const changePermissionMode = useCallback(
@@ -498,8 +454,8 @@ export function useOpenmi() {
       await pickWorkspace();
       return;
     }
-    await openOrCreateEmptySession(workspace, { skipCreateIfAlreadyBlank: true });
-  }, [openOrCreateEmptySession, pickWorkspace, workspace]);
+    resetToDraftSession();
+  }, [pickWorkspace, resetToDraftSession, workspace]);
 
   const selectSession = useCallback(
     async (sessionId: string) => {
@@ -600,18 +556,9 @@ export function useOpenmi() {
         return;
       }
 
-      let sessionId = activeSessionId;
-      if (!sessionId) {
-        const created = await window.openmi.createSession(workspace.path, trimmed.slice(0, 64));
-        sessionId = created.sessionId;
-        setActiveSessionId(sessionId);
-        activeSessionRef.current = sessionId;
-        await refreshSessions();
-      }
-
       // If currently paused on this session, treat prompt as a takeover redirect!
-      if (activeTurnRef.current?.paused && activeTurnRef.current.sessionId === sessionId) {
-        await window.openmi.resumeTurn(sessionId, trimmed);
+      if (activeTurnRef.current?.paused && activeSessionId && activeTurnRef.current.sessionId === activeSessionId) {
+        await window.openmi.resumeTurn(activeSessionId, trimmed);
         showToast('Redirected paused run');
         return;
       }
@@ -619,6 +566,16 @@ export function useOpenmi() {
       if (activeTurnRef.current) {
         showToast('Another chat is currently running. Switch to it or stop it first.');
         return;
+      }
+
+      let sessionId = activeSessionId;
+      let createdForPrompt = false;
+      if (!sessionId) {
+        const created = await window.openmi.createSession(workspace.path, trimmed.slice(0, 64));
+        sessionId = created.sessionId;
+        createdForPrompt = true;
+        setActiveSessionId(sessionId);
+        activeSessionRef.current = sessionId;
       }
 
       try {
@@ -629,7 +586,16 @@ export function useOpenmi() {
           source: config?.activeSource,
           providerId: config?.activeProvider,
         });
+        await refreshSessions();
       } catch (err) {
+        if (createdForPrompt) {
+          await window.openmi.deleteSession(sessionId).catch(() => undefined);
+          if (activeSessionRef.current === sessionId) {
+            setActiveSessionId(null);
+            activeSessionRef.current = null;
+          }
+          await refreshSessions();
+        }
         showToast(formatDesktopUiError(err, 'Failed to start run'));
       }
     },

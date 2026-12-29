@@ -40,7 +40,7 @@ import {
   sanitizeDesktopErrorMessage,
 } from '../electron/errorMessages';
 import { formatDesktopUiError } from '../src/lib/errorFormat';
-import { findReusableEmptySession } from '../src/lib/sessionReuse';
+import { filterSidebarSessions, findReusableEmptySession } from '../src/lib/sessionReuse';
 import {
   evaluateAuthenticodeStatus,
   isTrustedDownloadUrl,
@@ -2101,7 +2101,48 @@ test('Desktop error messages: strips CLI commands, hides prices, and directs bil
   assert.equal(uiMsg.includes('https://www.openmi.space'), true);
 });
 
+test('filterSidebarSessions: hides empty threads until a prompt/event or active run exists', () => {
+  const now = new Date().toISOString();
+  const sessions = [
+    {
+      sessionId: 'ses_used',
+      title: 'Implement auth',
+      workspacePath: 'C:\\Projects\\App',
+      createdAt: now,
+      updatedAt: now,
+      eventCount: 2,
+      checkpointCount: 0,
+    },
+    {
+      sessionId: 'ses_blank',
+      title: 'Session · App',
+      workspacePath: 'C:\\Projects\\App',
+      createdAt: now,
+      updatedAt: now,
+      eventCount: 0,
+      checkpointCount: 0,
+    },
+    {
+      sessionId: 'ses_starting',
+      title: 'First prompt',
+      workspacePath: 'C:\\Projects\\App',
+      createdAt: now,
+      updatedAt: now,
+      eventCount: 0,
+      checkpointCount: 0,
+    },
+  ];
 
+  assert.deepEqual(
+    filterSidebarSessions(sessions, null).map((s) => s.sessionId),
+    ['ses_used']
+  );
+
+  assert.deepEqual(
+    filterSidebarSessions(sessions, 'ses_starting').map((s) => s.sessionId),
+    ['ses_used', 'ses_starting']
+  );
+});
 
 
 

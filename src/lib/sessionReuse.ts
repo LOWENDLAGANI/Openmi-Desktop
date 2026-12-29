@@ -65,3 +65,19 @@ export function findReusableEmptySession(
     ) ?? null
   );
 }
+
+/**
+ * Filters out empty/unused sessions from the sidebar so blank threads never
+ * clutter the thread list before a first prompt has been sent.
+ */
+export function filterSidebarSessions(
+  sessions: SessionSummary[],
+  runningSessionId: string | null
+): SessionSummary[] {
+  return sessions.filter(
+    (s) =>
+      s.eventCount > 0 ||
+      s.checkpointCount > 0 ||
+      (runningSessionId !== null && s.sessionId === runningSessionId)
+  );
+}

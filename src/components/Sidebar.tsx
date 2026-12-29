@@ -19,6 +19,7 @@ import {
 import type { CheckpointRecord, RemoteStatus, SessionSummary, WorkspaceInfo } from '../types/openmi';
 import type { ThemePreference } from '../hooks/useTheme';
 import { EASE_OUT_EXPO, SPRING_SMOOTH } from '../lib/motion';
+import { filterSidebarSessions } from '../lib/sessionReuse';
 import { OpenmiLogo } from './OpenmiLogo';
 
 interface SidebarProps {
@@ -86,6 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [view, setView] = useState<'threads' | 'checkpoints'>('threads');
   const undoDisabled = isRunning && !isPaused;
+  const visibleSessions = filterSidebarSessions(sessions, runningSessionId);
 
   const cycleTheme = () => {
     const idx = THEME_CYCLE.indexOf(themePreference);
@@ -225,13 +227,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
                   Threads
                 </div>
-                {sessions.length === 0 ? (
+                {visibleSessions.length === 0 ? (
                   <div className="px-2.5 py-3 text-xs text-[var(--text-muted)]">
                     No threads yet. Start one below.
                   </div>
                 ) : (
                   <AnimatePresence initial={false}>
-                    {sessions.map((s) => {
+                    {visibleSessions.map((s) => {
                       const active = s.sessionId === activeSessionId;
                       const sessionRunning = s.sessionId === runningSessionId;
                       const needsApproval = pendingApprovalSessionIds.includes(s.sessionId);
