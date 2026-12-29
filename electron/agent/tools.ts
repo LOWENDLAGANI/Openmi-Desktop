@@ -245,7 +245,34 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'task_complete',
+      description:
+        'Signal that you have finished the user request (or need user input / are blocked) and are ready to end your turn. Call this only after all requested work and verification are complete.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: {
+            type: 'string',
+            enum: ['completed', 'needs_input', 'blocked'],
+            description:
+              'Outcome of the turn: "completed" when the request is fully done, "needs_input" when waiting on user clarification/decision, or "blocked" when unable to proceed.',
+          },
+          summary: {
+            type: 'string',
+            description:
+              'Optional brief final response if you have not already written your final response as assistant text.',
+          },
+        },
+        required: ['status'],
+      },
+    },
+  },
 ];
+
+export const TASK_COMPLETE_TOOL_NAME = 'task_complete';
 
 export interface ToolExecutionContext {
   sessionId: string;
@@ -418,6 +445,16 @@ export async function executeTool(
         return execStopTask(args);
       case 'web_fetch':
         return await execWebFetch(args, ctx);
+      case TASK_COMPLETE_TOOL_NAME: {
+        const rawStatus = typeof args.status === 'string' ? args.status.trim().toLowerCase() : 'completed';
+        const status =
+          rawStatus === 'needs_input' || rawStatus === 'blocked' ? rawStatus : 'completed';
+        return {
+          ok: true,
+          output: `Turn marked ${status}.`,
+          summary: `Task ${status}`,
+        };
+      }
       default:
         return {
           ok: false,

@@ -1443,7 +1443,14 @@ test('OpenmiAgentEngine: switching PathGuard mode to trusted auto-approves pendi
 
 test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_function_call retry, content_filter, and exhausted continuations', async () => {
   let reqIndex = 0;
-  let scenario: 'tool_then_stop' | 'malformed_then_stop' | 'content_filter' | 'exhaust_length' = 'tool_then_stop';
+  let scenario:
+    | 'tool_then_stop'
+    | 'tool_then_task_complete'
+    | 'premature_stop_then_resume'
+    | 'tool_fail_defers_task_complete'
+    | 'malformed_then_stop'
+    | 'content_filter'
+    | 'exhaust_length' = 'tool_then_stop';
 
   const server = http.createServer((req, res) => {
     if (req.url === '/v1/chat/completions' && req.method === 'POST') {
@@ -1484,6 +1491,207 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
             })}\n\n`
           );
           res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        if (scenario === 'tool_then_task_complete') {
+          if (reqIndex === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_ls_tc',
+                          type: 'function',
+                          function: { name: 'list_dir', arguments: '{"path":"."}' },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_done_1',
+                        type: 'function',
+                        function: {
+                          name: 'task_complete',
+                          arguments: '{"status":"completed","summary":"Checked workspace."}',
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`
+          );
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        if (scenario === 'premature_stop_then_resume') {
+          if (reqIndex === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_ls_resume',
+                          type: 'function',
+                          function: { name: 'list_dir', arguments: '{"path":"."}' },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          if (reqIndex === 2) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: 'Now I will read hello.txt.' }, finish_reason: 'stop' }],
+              })}\n\n`
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          if (reqIndex === 3) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_read_resume',
+                          type: 'function',
+                          function: { name: 'read_file', arguments: '{"path":"hello.txt"}' },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    content: 'Read hello.txt and verified contents.',
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_done_resume',
+                        type: 'function',
+                        function: { name: 'task_complete', arguments: '{"status":"completed"}' },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`
+          );
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        if (scenario === 'tool_fail_defers_task_complete') {
+          if (reqIndex === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_read_missing',
+                          type: 'function',
+                          function: { name: 'read_file', arguments: '{"path":"missing.txt"}' },
+                        },
+                        {
+                          index: 1,
+                          id: 'call_done_premature',
+                          type: 'function',
+                          function: { name: 'task_complete', arguments: '{"status":"completed"}' },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_done_blocked',
+                        type: 'function',
+                        function: {
+                          name: 'task_complete',
+                          arguments: '{"status":"blocked","summary":"missing.txt does not exist."}',
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`
+          );
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
           res.write('data: [DONE]\n\n');
           res.end();
           return;
@@ -1569,7 +1777,7 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
     const runScenario = async (
       nextScenario: typeof scenario,
       sessionId: string
-    ): Promise<Extract<AgentEvent, { type: 'turn/completed' }>> => {
+    ): Promise<{ completed: Extract<AgentEvent, { type: 'turn/completed' }>; events: AgentEvent[] }> => {
       scenario = nextScenario;
       reqIndex = 0;
       const emitted: AgentEvent[] = [];
@@ -1590,29 +1798,57 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
       );
       engine.openWorkspace(workspace, 'trusted');
       await engine.startTurn({ sessionId, prompt: 'Test prompt' });
-      return donePromise;
+      const completed = await donePromise;
+      return { completed, events: emitted };
     };
 
-    const stopEv = await runScenario('tool_then_stop', 'ses_stop_1');
+    const { completed: stopEv } = await runScenario('tool_then_stop', 'ses_stop_1');
     assert.equal(stopEv.status, 'success');
     assert.equal(stopEv.stopInfo?.reason, 'no_tool_calls');
     assert.equal(stopEv.stopInfo?.rawFinishReason, 'stop');
     assert.equal(stopEv.stopInfo?.sawDone, true);
-    assert.equal(stopEv.stopInfo?.steps, 2);
+    assert.equal(stopEv.stopInfo?.steps, 4);
     assert.equal(stopEv.stopInfo?.toolCalls, 1);
+    assert.equal(stopEv.stopInfo?.completionNudges, 2);
     assert.equal(stopEv.stopInfo?.provider, 'Custom OpenAI-Compatible');
 
-    const malformedEv = await runScenario('malformed_then_stop', 'ses_stop_2');
+    const { completed: tcEv, events: tcEvents } = await runScenario('tool_then_task_complete', 'ses_stop_tc');
+    assert.equal(tcEv.status, 'success');
+    assert.equal(tcEv.stopInfo?.reason, 'completed');
+    assert.equal(tcEv.stopInfo?.completionStatus, 'completed');
+    assert.equal(tcEv.stopInfo?.steps, 2);
+    assert.equal(tcEv.stopInfo?.toolCalls, 1);
+    assert.ok(
+      tcEvents.some((ev) => ev.type === 'item/delta' && ev.chunk === 'Checked workspace.'),
+      'Expected task_complete summary to be emitted when no assistant text was streamed'
+    );
+
+    const { completed: resumeEv } = await runScenario('premature_stop_then_resume', 'ses_stop_resume');
+    assert.equal(resumeEv.status, 'success');
+    assert.equal(resumeEv.stopInfo?.reason, 'completed');
+    assert.equal(resumeEv.stopInfo?.completionStatus, 'completed');
+    assert.equal(resumeEv.stopInfo?.completionNudges, 1);
+    assert.equal(resumeEv.stopInfo?.toolCalls, 2);
+    assert.equal(resumeEv.stopInfo?.steps, 4);
+
+    const { completed: deferredEv } = await runScenario('tool_fail_defers_task_complete', 'ses_stop_defer');
+    assert.equal(deferredEv.status, 'success');
+    assert.equal(deferredEv.stopInfo?.reason, 'completed');
+    assert.equal(deferredEv.stopInfo?.completionStatus, 'blocked');
+    assert.equal(deferredEv.stopInfo?.steps, 2);
+    assert.equal(deferredEv.stopInfo?.toolCalls, 1);
+
+    const { completed: malformedEv } = await runScenario('malformed_then_stop', 'ses_stop_2');
     assert.equal(malformedEv.status, 'success');
     assert.equal(malformedEv.stopInfo?.continuations, 1);
     assert.equal(malformedEv.stopInfo?.steps, 2);
 
-    const filterEv = await runScenario('content_filter', 'ses_stop_3');
+    const { completed: filterEv } = await runScenario('content_filter', 'ses_stop_3');
     assert.equal(filterEv.status, 'success');
     assert.equal(filterEv.stopInfo?.reason, 'content_filter');
     assert.equal(filterEv.stopInfo?.finishReason, 'content_filter');
 
-    const lengthEv = await runScenario('exhaust_length', 'ses_stop_4');
+    const { completed: lengthEv } = await runScenario('exhaust_length', 'ses_stop_4');
     assert.equal(lengthEv.status, 'error');
     assert.equal(lengthEv.stopInfo?.reason, 'length_limit');
     assert.equal(lengthEv.stopInfo?.continuations, 12);

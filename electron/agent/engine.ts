@@ -7,6 +7,7 @@ import type {
   CheckpointRecord,
   PermissionMode,
   SessionRecord,
+  TaskCompletionStatus,
   TurnStopInfo,
   WorkspaceInfo,
 } from './types';
@@ -33,10 +34,12 @@ import {
   executeTool,
   mapToolToActionType,
   parseRequestedCommandTimeoutMs,
+  TASK_COMPLETE_TOOL_NAME,
 } from './tools';
 
 const MAX_CONTINUATIONS = 12;
 const MAX_EMPTY_RETRIES = 5;
+const MAX_COMPLETION_NUDGES = 2;
 const LOOP_DETECTION_THRESHOLD = 3;
 
 interface ActiveTurnState {
@@ -299,9 +302,10 @@ export class OpenmiAgentEngine {
       `You are Openmi, a precise local-first Windows desktop AI coding agent.`,
       `Workspace root: ${guard.root}`,
       `Current PathGuard permission mode: ${guard.permissionMode}`,
-      `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch) to inspect and modify files directly inside the workspace.`,
+      `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch, ${TASK_COMPLETE_TOOL_NAME}) to inspect and modify files directly inside the workspace.`,
       `For run_command: always choose timeout_ms (2000-600000, default 30000) to match expected runtime (e.g. 15000 for quick checks, 120000-300000 for installs/tests/builds, up to 600000 for large builds). Use run_in_background=true for servers and watchers, then inspect with read_task_output or terminate with stop_task.`,
       `Always read files before editing them. Keep edits minimal and accurate. Never attempt to access files outside the workspace root.`,
+      `Keep working autonomously until the entire user request is fully completed and verified. Do not stop mid-task after announcing what you plan to do next—invoke the next tool directly. Once all requested work is finished (or if you are blocked or need user input), provide your concise final response and call ${TASK_COMPLETE_TOOL_NAME}.`,
       `Format responses in clean GitHub-Flavored Markdown. Always include the language identifier on fenced code blocks (e.g. \`\`\`ts, \`\`\`bash, \`\`\`json) and use concise headings, bullet lists, and tables when presenting structured information.`,
       instructions,
     ]
@@ -422,10 +426,13 @@ export class OpenmiAgentEngine {
     let iteration = 0;
     let continuations = 0;
     let emptyRetries = 0;
+    let completionNudges = 0;
     let totalToolCalls = 0;
     let totalContinuations = 0;
     let totalEmptyRetries = 0;
+    let totalCompletionNudges = 0;
     let ranAnyTool = false;
+    let lastStepHadAssistantText = false;
     let lastFailSignature: string | null = null;
     let consecutiveFailCount = 0;
     let overflowRetried = false;
@@ -438,6 +445,7 @@ export class OpenmiAgentEngine {
       toolCalls: totalToolCalls,
       continuations: totalContinuations,
       emptyRetries: totalEmptyRetries,
+      ...(totalCompletionNudges > 0 ? { completionNudges: totalCompletionNudges } : {}),
       provider: providerLabel,
       ...overrides,
     });
@@ -804,11 +812,30 @@ export class OpenmiAgentEngine {
             return;
           }
 
+          if (ranAnyTool && completionNudges < MAX_COMPLETION_NUDGES) {
+            completionNudges++;
+            totalCompletionNudges++;
+            lastStepHadAssistantText = stepResult.text.trim().length > 0;
+            this.emitForTurn(turn, {
+              type: 'turn/status',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              message: `Model stopped without calling ${TASK_COMPLETE_TOOL_NAME} — checking if work remains (${completionNudges}/${MAX_COMPLETION_NUDGES})…`,
+            });
+            history.push({
+              role: 'user',
+              content: `You stopped without calling \`${TASK_COMPLETE_TOOL_NAME}\`. If you still have steps, edits, or verification left to do, invoke the next tool now and keep going. If the task is completely finished (or you need user input / are blocked), call \`${TASK_COMPLETE_TOOL_NAME}\` now without repeating your previous message.`,
+            });
+            continue;
+          }
+
           const stopDetail = stepResult.stopDetail
             ? stepResult.stopDetail
             : stepResult.rawFinishReason
               ? ranAnyTool
-                ? `Model ended turn with finish_reason="${stepResult.rawFinishReason}" and no tool calls`
+                ? totalCompletionNudges > 0
+                  ? `Model ended turn with finish_reason="${stepResult.rawFinishReason}" without calling ${TASK_COMPLETE_TOOL_NAME} after ${totalCompletionNudges} ${totalCompletionNudges === 1 ? 'nudge' : 'nudges'}`
+                  : `Model ended turn with finish_reason="${stepResult.rawFinishReason}" and no tool calls`
                 : `Model finished with finish_reason="${stepResult.rawFinishReason}"`
               : stepResult.sawDone
                 ? 'Provider sent done without finish_reason and no tool calls'
@@ -830,13 +857,22 @@ export class OpenmiAgentEngine {
           return;
         }
 
+        const regularToolCalls = stepResult.toolCalls.filter((tc) => tc.name !== TASK_COMPLETE_TOOL_NAME);
+        const completionCalls = stepResult.toolCalls.filter((tc) => tc.name === TASK_COMPLETE_TOOL_NAME);
+
         continuations = 0;
         emptyRetries = 0;
-        ranAnyTool = true;
-        totalToolCalls += stepResult.toolCalls.length;
+        if (regularToolCalls.length > 0) {
+          completionNudges = 0;
+          lastStepHadAssistantText = false;
+          ranAnyTool = true;
+          totalToolCalls += regularToolCalls.length;
+        }
 
-        // Execute each requested tool call sequentially
-        for (const tc of stepResult.toolCalls) {
+        let anyRegularToolFailed = false;
+
+        // Execute each requested non-completion tool call sequentially
+        for (const tc of regularToolCalls) {
           if (turn.abortController.signal.aborted || turn.finished) {
             this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
             this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
@@ -1022,6 +1058,7 @@ export class OpenmiAgentEngine {
 
           // Loop detection matching Openmi-Android (LOOP_DETECTION_THRESHOLD = 3)
           if (isToolFailure(toolRes)) {
+            anyRegularToolFailed = true;
             const sig = buildFailureSignature(tc.name, tc.arguments, toolRes.output);
             if (sig === lastFailSignature) {
               consecutiveFailCount++;
@@ -1049,6 +1086,99 @@ export class OpenmiAgentEngine {
             this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
             return;
           }
+        }
+
+        if (completionCalls.length > 0) {
+          const invalidCall = completionCalls.find((tc) => Boolean(tc.parseError));
+          if (invalidCall) {
+            for (const tc of completionCalls) {
+              history.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.name,
+                content: tc.parseError
+                  ? `Error: Invalid JSON arguments for tool "${tc.name}": ${tc.parseError}. Retry with valid JSON arguments.`
+                  : 'Deferred because another task_complete call in this step had invalid arguments.',
+              });
+            }
+            continue;
+          }
+
+          if (anyRegularToolFailed) {
+            for (const tc of completionCalls) {
+              history.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.name,
+                content:
+                  'Cannot end the turn yet because another tool call in this step failed. Inspect the error, resolve it, and call task_complete once finished.',
+              });
+            }
+            continue;
+          }
+
+          const finalCall = completionCalls[completionCalls.length - 1];
+          const rawStatus =
+            typeof finalCall.arguments.status === 'string'
+              ? finalCall.arguments.status.trim().toLowerCase()
+              : 'completed';
+          const completionStatus: TaskCompletionStatus =
+            rawStatus === 'needs_input' || rawStatus === 'blocked' ? rawStatus : 'completed';
+          const summary =
+            typeof finalCall.arguments.summary === 'string' ? finalCall.arguments.summary.trim() : '';
+
+          for (const tc of completionCalls) {
+            history.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.name,
+              content: `Task marked ${completionStatus}.`,
+            });
+          }
+          this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
+
+          if (summary && !stepResult.text.trim() && !lastStepHadAssistantText) {
+            const summaryItemId = `item_msg_${Date.now()}_${iteration}_complete`;
+            this.emitForTurn(turn, {
+              type: 'item/started',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              itemId: summaryItemId,
+              itemType: 'assistant',
+              label: 'Openmi',
+              timestamp: new Date().toISOString(),
+            });
+            this.emitForTurn(turn, {
+              type: 'item/delta',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              itemId: summaryItemId,
+              chunk: summary,
+            });
+            this.emitForTurn(turn, {
+              type: 'item/completed',
+              sessionId: turn.sessionId,
+              turnId: turn.turnId,
+              itemId: summaryItemId,
+              status: 'done',
+            });
+          }
+
+          this.finishTurn(
+            turn,
+            'success',
+            undefined,
+            buildStopInfo({
+              reason: 'completed',
+              completionStatus,
+              finishReason: stepResult.finishReason,
+              rawFinishReason: stepResult.rawFinishReason,
+              sawDone: stepResult.sawDone,
+              detail: `Model signaled ${TASK_COMPLETE_TOOL_NAME} (status="${completionStatus}")`,
+              provider: stepResult.providerLabel || providerLabel,
+            })
+          );
+          return;
         }
       }
     } catch (err) {

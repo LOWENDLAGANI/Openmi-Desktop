@@ -57,8 +57,11 @@ export type TurnStopReason =
   | 'error'
   | 'unknown';
 
+export type TaskCompletionStatus = 'completed' | 'needs_input' | 'blocked';
+
 export interface TurnStopInfo {
   reason: TurnStopReason;
+  completionStatus?: TaskCompletionStatus;
   finishReason?: string;
   rawFinishReason?: string;
   sawDone?: boolean;
@@ -67,6 +70,7 @@ export interface TurnStopInfo {
   toolCalls: number;
   continuations: number;
   emptyRetries: number;
+  completionNudges?: number;
   provider?: string;
 }
 

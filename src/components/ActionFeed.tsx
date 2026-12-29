@@ -314,6 +314,12 @@ const formatStopSummary = (info: TurnStopInfo): string => {
     parts.push(`Stopped with finish_reason: ${finishLabel}`);
   } else if (info.reason === 'no_tool_calls') {
     parts.push(`Stopped · finish_reason: ${finishLabel} (no tool calls)`);
+  } else if (info.completionStatus === 'needs_input') {
+    parts.push('Waiting for input');
+  } else if (info.completionStatus === 'blocked') {
+    parts.push('Blocked');
+  } else if (info.completionStatus === 'completed') {
+    parts.push('Completed');
   } else {
     parts.push(`finish_reason: ${finishLabel}`);
   }
@@ -321,6 +327,9 @@ const formatStopSummary = (info: TurnStopInfo): string => {
   if (info.toolCalls > 0) parts.push(`${info.toolCalls} ${info.toolCalls === 1 ? 'tool' : 'tools'}`);
   if (info.continuations > 0) parts.push(`${info.continuations} cont.`);
   if (info.emptyRetries > 0) parts.push(`${info.emptyRetries} empty retries`);
+  if (info.completionNudges && info.completionNudges > 0) {
+    parts.push(`${info.completionNudges} ${info.completionNudges === 1 ? 'nudge' : 'nudges'}`);
+  }
   if (info.sawDone === false) parts.push('no done event');
   if (info.provider) parts.push(info.provider);
   return parts.join(' · ');
@@ -360,7 +369,9 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
         <div className="mt-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] font-mono-code text-[var(--text-muted)] space-y-0.5 select-text">
           {stopInfo.detail && <div className="text-[var(--text-secondary)]">{stopInfo.detail}</div>}
           <div>
-            reason={stopInfo.reason} · finish_reason={stopInfo.finishReason ?? 'none'}
+            reason={stopInfo.reason}
+            {stopInfo.completionStatus ? ` · completion_status=${stopInfo.completionStatus}` : ''}
+            {` · finish_reason=${stopInfo.finishReason ?? 'none'}`}
             {stopInfo.rawFinishReason && stopInfo.rawFinishReason !== stopInfo.finishReason
               ? ` (raw=${stopInfo.rawFinishReason})`
               : ''}
@@ -369,6 +380,7 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
           <div>
             steps={stopInfo.steps} · tool_calls={stopInfo.toolCalls} · continuations=
             {stopInfo.continuations} · empty_retries={stopInfo.emptyRetries}
+            {stopInfo.completionNudges ? ` · completion_nudges=${stopInfo.completionNudges}` : ''}
             {stopInfo.provider ? ` · provider=${stopInfo.provider}` : ''}
           </div>
         </div>
