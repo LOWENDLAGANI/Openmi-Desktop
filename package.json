@@ -1,7 +1,7 @@
 {
   "name": "openmi-desktop",
   "productName": "Openmi",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Local-first Windows desktop AI coding agent by Minetallest",
   "author": "Minetallest",
   "license": "MIT",
