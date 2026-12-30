@@ -386,7 +386,7 @@ export class ConfigStore {
         bindHost: '127.0.0.1',
         deviceName: os.hostname() || 'Openmi Desktop',
         customUrl: '',
-        tunnelEnabled: false,
+        tunnelEnabled: true,
         allowTerminal: false,
         allowFileWrite: false,
         allowPermissionElevation: false,

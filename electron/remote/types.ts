@@ -1,13 +1,17 @@
+export type TunnelState = 'off' | 'downloading' | 'starting' | 'connected' | 'error';
+
 export interface RemoteStatus {
   running: boolean;
   port: number;
   bindHost: string;
+  deviceId: string;
   deviceName: string;
   urls: string[];
   lanUrls: string[];
   tunnelUrl: string | null;
-  tunnelState: 'off' | 'starting' | 'connected' | 'error';
+  tunnelState: TunnelState;
   tunnelError: string | null;
+  cloudSynced: boolean;
   connectedClients: number;
   activePtys: number;
   error: string | null;

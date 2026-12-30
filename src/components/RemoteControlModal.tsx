@@ -54,11 +54,24 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
   const [portText, setPortText] = useState('4097');
   const [bindHost, setBindHost] = useState('127.0.0.1');
   const [customUrl, setCustomUrl] = useState('');
-  const [tunnelEnabled, setTunnelEnabled] = useState(false);
+  const [tunnelEnabled, setTunnelEnabled] = useState(true);
   const [allowTerminal, setAllowTerminal] = useState(false);
   const [allowFileWrite, setAllowFileWrite] = useState(false);
   const [allowPermissionElevation, setAllowPermissionElevation] = useState(false);
   const [allowMcpControl, setAllowMcpControl] = useState(false);
+
+  const isLoopbackOnly = (urls: string[] | undefined): boolean => {
+    if (!urls || urls.length === 0) return true;
+    return urls.every((u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(u));
+  };
+
+  const tunnelPending =
+    status?.running &&
+    (status.tunnelState === 'downloading' || status.tunnelState === 'starting') &&
+    isLoopbackOnly(status.urls);
+
+  const statusUrlsKey = status?.urls.join('|') ?? '';
+  const pairingUrlsKey = pairing?.urls.join('|') ?? '';
 
   useEffect(() => {
     if (!config?.remote) return;
@@ -99,13 +112,14 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
     }
   }, [onStatusUpdated, onToast]);
 
-  // Auto-generate pairing QR when opening modal while server is running
+  // Auto-generate or refresh pairing QR when modal opens or when Cloudflare tunnel URL arrives/changes
   useEffect(() => {
-    if (!open) return;
-    if (status?.running && !pairing) {
+    if (!open || !status?.running) return;
+    if (tunnelPending) return;
+    if (!pairing || (statusUrlsKey && pairingUrlsKey !== statusUrlsKey)) {
       void generatePairing();
     }
-  }, [open, status?.running, pairing, generatePairing]);
+  }, [open, status?.running, tunnelPending, pairing, statusUrlsKey, pairingUrlsKey, generatePairing]);
 
   // Pairing code countdown timer
   useEffect(() => {
@@ -131,14 +145,37 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
         setPairing(null);
         onToast('Remote Control stopped');
       } else {
+        setPairing(null);
         const next = await window.openmi.remoteStart();
         onStatusUpdated(next);
-        const pair = await window.openmi.remoteCreatePairing();
-        setPairing(pair);
-        onToast('Remote Control started — scan QR in Openmi Android');
+        if (next.tunnelState === 'downloading' || next.tunnelState === 'starting') {
+          setTunnelEnabled(true);
+          onToast('Remote Control started — connecting Cloudflare Tunnel…');
+        } else {
+          const pair = await window.openmi.remoteCreatePairing();
+          setPairing(pair);
+          onToast('Remote Control started — scan QR in Openmi Android');
+        }
       }
     } catch (err) {
       onToast(formatDesktopUiError(err, 'Failed to toggle Remote Control'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryTunnel = async () => {
+    setBusy(true);
+    try {
+      setPairing(null);
+      const next = await window.openmi.remoteUpdateConfig({
+        tunnelEnabled: true,
+      });
+      setTunnelEnabled(true);
+      onStatusUpdated(next);
+      onToast('Retrying Cloudflare Tunnel…');
+    } catch (err) {
+      onToast(formatDesktopUiError(err, 'Failed to retry Cloudflare Tunnel'));
     } finally {
       setBusy(false);
     }
@@ -152,6 +189,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
     }
     setBusy(true);
     try {
+      setPairing(null);
       const next = await window.openmi.remoteUpdateConfig({
         deviceName: deviceName.trim() || 'Openmi Desktop',
         port: parsedPort,
@@ -164,7 +202,7 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
         allowMcpControl,
       });
       onStatusUpdated(next);
-      if (next.running) {
+      if (next.running && next.tunnelState !== 'downloading' && next.tunnelState !== 'starting') {
         const pair = await window.openmi.remoteCreatePairing();
         setPairing(pair);
       }
@@ -341,7 +379,34 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                     </div>
                   </div>
 
-                  {pairing ? (
+                  {tunnelPending ? (
+                    <div className="py-8 flex flex-col items-center justify-center gap-2 text-center">
+                      <Loader2 className="w-6 h-6 text-[var(--text-primary)] animate-spin" />
+                      <div className="text-xs font-medium text-[var(--text-primary)]">
+                        {status.tunnelState === 'downloading'
+                          ? 'Downloading Cloudflare Tunnel (first time only)…'
+                          : 'Connecting encrypted Cloudflare Tunnel…'}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] max-w-sm">
+                        Generating a secure HTTPS link so Openmi Android can connect from any Wi-Fi or cellular network.
+                      </p>
+                    </div>
+                  ) : status.tunnelState === 'error' && isLoopbackOnly(status.urls) ? (
+                    <div className="py-6 flex flex-col items-center justify-center gap-2.5 text-center">
+                      <p className="text-xs text-[var(--status-danger-text)] max-w-md">
+                        {status.tunnelError || 'Could not establish Cloudflare Tunnel.'}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRetryTunnel()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-active)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)]"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                        <span>Retry Cloudflare Tunnel</span>
+                      </button>
+                    </div>
+                  ) : pairing ? (
                     <div className="flex flex-col sm:flex-row items-center gap-4">
                       <div className="p-2 rounded-xl bg-white shrink-0 shadow-lg">
                         <img
@@ -357,6 +422,13 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                           <span className="text-[var(--text-primary)] font-medium">Computers</span> pill →{' '}
                           <span className="text-[var(--text-primary)] font-medium">Scan QR</span> or paste the one-time connect link below.
                         </p>
+
+                        {status.cloudSynced && (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-400">
+                            <Check className="w-3 h-3 shrink-0" />
+                            <span>Synced with Openmi Cloud — Android auto-reconnects after restarts</span>
+                          </div>
+                        )}
 
                         {primaryLink && (
                           <div className="space-y-1">
@@ -458,12 +530,12 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                     onChange={(e) => setBindHost(e.target.value)}
                     className="w-full h-8 px-2.5 rounded-lg bg-[#141419] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none"
                   >
-                    <option value="127.0.0.1">Localhost only (127.0.0.1 — Recommended with HTTPS Tunnel)</option>
+                    <option value="127.0.0.1">Localhost only (127.0.0.1 — Recommended with Cloudflare Tunnel)</option>
                     <option value="0.0.0.0">Local Network / LAN (0.0.0.0 — Unencrypted HTTP on Wi-Fi)</option>
                   </select>
                   {bindHost === '0.0.0.0' && (
                     <p className="mt-1 text-[11px] text-[var(--status-warning-text)]">
-                      LAN mode serves unencrypted HTTP on your local network. Use only on trusted private Wi-Fi, or prefer Localhost + HTTPS Tunnel.
+                      LAN mode serves unencrypted HTTP on your local network. Use only on trusted private Wi-Fi, or prefer Localhost + Cloudflare Tunnel.
                     </p>
                   )}
                 </div>
@@ -471,13 +543,13 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                 <div>
                   <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] mb-1">
                     <Link2 className="w-3 h-3" />
-                    <span>Static Public URL (optional — Tailscale Funnel, Cloudflare, reverse proxy)</span>
+                    <span>Static Public URL (optional — custom Cloudflare domain, Tailscale Funnel, reverse proxy)</span>
                   </label>
                   <input
                     type="text"
                     value={customUrl}
                     onChange={(e) => setCustomUrl(e.target.value)}
-                    placeholder="https://my-pc.tailnet.ts.net"
+                    placeholder="https://my-pc.example.com"
                     className="w-full h-8 px-2.5 rounded-lg bg-[#141419] border border-[var(--border-subtle)] text-xs font-mono-code text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none"
                   />
                 </div>
@@ -492,14 +564,16 @@ export const RemoteControlModal: React.FC<RemoteControlModalProps> = ({
                   <div className="text-xs">
                     <div className="flex items-center gap-1.5 text-[var(--text-primary)] font-medium">
                       <Globe className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                      <span>Expose over encrypted HTTPS via Cloudflare Quick Tunnel (`cloudflared`)</span>
+                      <span>Cloudflare Tunnel — access from any network over HTTPS</span>
                     </div>
                     <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                      Connect from Android over cellular or remote Wi-Fi with TLS encryption. Requires{' '}
-                      <span className="font-mono-code text-[var(--text-secondary)]">cloudflared</span> on PATH.
+                      Connect from Openmi Android over cellular or any Wi-Fi with end-to-end TLS. Managed automatically by Openmi Desktop — no manual setup required.
                     </p>
+                    {status?.tunnelState === 'downloading' && (
+                      <p className="text-[11px] text-[var(--text-primary)] mt-1">Downloading Cloudflare Tunnel…</p>
+                    )}
                     {status?.tunnelState === 'starting' && (
-                      <p className="text-[11px] text-[var(--text-primary)] mt-1">Starting internet tunnel…</p>
+                      <p className="text-[11px] text-[var(--text-primary)] mt-1">Connecting Cloudflare Tunnel…</p>
                     )}
                     {status?.tunnelUrl && (
                       <p className="text-[11px] font-mono-code text-[var(--status-success-text)] mt-1">

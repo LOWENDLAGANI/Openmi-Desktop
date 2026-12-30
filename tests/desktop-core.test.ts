@@ -386,6 +386,7 @@ test('RemoteControlServer: gates dangerous endpoints by default and streams live
   const cfg = configStore.load();
   cfg.remote.port = 0; // ephemeral port
   cfg.remote.bindHost = '127.0.0.1';
+  cfg.remote.tunnelEnabled = false;
   configStore.save(cfg);
 
   const sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
@@ -751,6 +752,7 @@ test('RemoteControlServer: blocks symlink escapes on read/write and blocks works
   const cfg = configStore.load();
   cfg.remote.port = 0;
   cfg.remote.bindHost = '127.0.0.1';
+  cfg.remote.tunnelEnabled = false;
   cfg.remote.allowFileWrite = true;
   cfg.recentWorkspaces = [workspaceA, workspaceB];
   configStore.save(cfg);

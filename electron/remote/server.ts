@@ -41,6 +41,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 interface RemoteServerDeps {
+  userDataDir?: string;
   configStore: ConfigStore;
   cloudClient: OpenmiCloudClient;
   sessionStore: SessionStore;
@@ -69,6 +70,8 @@ export class RemoteControlServer {
   private activeBindHost = '127.0.0.1';
   private lastError: string | null = null;
   private sseSeq = 1;
+  private cloudSynced = false;
+  private lastSyncedKey = '';
 
   // Track active item metadata per turn for translating Desktop AgentEvents -> Android SSE events
   private readonly activeTurnMeta = new Map<
@@ -87,8 +90,11 @@ export class RemoteControlServer {
       this.broadcastSse(type, data);
       this.emitStatus();
     });
-    this.tunnel = new QuickTunnelManager(() => {
+    this.tunnel = new QuickTunnelManager(deps.userDataDir ?? deps.configStore.configDir, () => {
       this.emitStatus();
+      if (this.running && this.tunnel.url) {
+        void this.syncCloudState(true);
+      }
     });
   }
 
@@ -97,25 +103,27 @@ export class RemoteControlServer {
     const port = this.running ? this.activePort : cfg.remote.port;
     const bindHost = this.running ? this.activeBindHost : cfg.remote.bindHost;
     const lanUrls = this.running ? discoverLanUrls(port, bindHost) : [];
-    const urls = this.computeReachableUrls(lanUrls, cfg.remote.customUrl);
+    const urls = this.computeReachableUrls(lanUrls, cfg.remote.customUrl, bindHost);
 
     return {
       running: this.running,
       port,
       bindHost,
+      deviceId: this.deps.cloudClient.getDeviceId?.() ?? '',
       deviceName: cfg.remote.deviceName || os.hostname() || 'Openmi Desktop',
       urls,
       lanUrls,
       tunnelUrl: this.tunnel.url,
       tunnelState: this.tunnel.state,
       tunnelError: this.tunnel.error,
+      cloudSynced: this.cloudSynced,
       connectedClients: this.sseClients.size,
       activePtys: this.ptyManager.countActive(),
       error: this.lastError,
     };
   }
 
-  private computeReachableUrls(lanUrls: string[], customUrl: string): string[] {
+  private computeReachableUrls(lanUrls: string[], customUrl: string, bindHost: string): string[] {
     const out: string[] = [];
     const cleanCustom = customUrl.trim().replace(/\/+$/, '');
     if (cleanCustom && /^https?:\/\//i.test(cleanCustom)) {
@@ -124,10 +132,36 @@ export class RemoteControlServer {
     if (this.tunnel.url) {
       out.push(this.tunnel.url);
     }
+    const isLoopbackBind = bindHost === '127.0.0.1' || bindHost === 'localhost';
     for (const u of lanUrls) {
+      // Never advertise 127.0.0.1 once a public/tunnel URL is available (Android cannot reach PC loopback)
+      if (isLoopbackBind && out.length > 0) continue;
       if (!out.includes(u)) out.push(u);
     }
     return out;
+  }
+
+  private async syncCloudState(online: boolean): Promise<void> {
+    if (typeof this.deps.cloudClient.syncRemoteDevice !== 'function') return;
+    const cfg = this.deps.configStore.load();
+    const deviceName = cfg.remote.deviceName || os.hostname() || 'Openmi Desktop';
+    const tunnelUrl = online ? this.tunnel.url || '' : '';
+    const urls = online ? this.getStatus().urls : [];
+    const key = `${online ? '1' : '0'}|${deviceName}|${tunnelUrl}|${urls.join(',')}`;
+    if (key === this.lastSyncedKey) return;
+    this.lastSyncedKey = key;
+
+    const ok = await this.deps.cloudClient.syncRemoteDevice({
+      deviceName,
+      tunnelUrl,
+      urls,
+      online,
+    });
+    const nextSynced = online && ok && Boolean(tunnelUrl || urls.some((u) => !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(u)));
+    if (this.cloudSynced !== nextSynced) {
+      this.cloudSynced = nextSynced;
+      this.emitStatus();
+    }
   }
 
   async start(): Promise<RemoteStatus> {
@@ -136,12 +170,13 @@ export class RemoteControlServer {
     const bindHost = cfg.remote.bindHost || '127.0.0.1';
 
     if (this.running && this.activePort === port && this.activeBindHost === bindHost) {
-      if (cfg.remote.tunnelEnabled && this.tunnel.state === 'off') {
+      if (cfg.remote.tunnelEnabled && (this.tunnel.state === 'off' || this.tunnel.state === 'error')) {
         this.tunnel.start(port);
       } else if (!cfg.remote.tunnelEnabled && this.tunnel.state !== 'off') {
         this.tunnel.stop();
       }
       this.emitStatus();
+      void this.syncCloudState(true);
       return this.getStatus();
     }
 
@@ -249,6 +284,9 @@ export class RemoteControlServer {
     }
 
     this.running = false;
+    this.cloudSynced = false;
+    this.lastSyncedKey = '';
+    void this.syncCloudState(false);
     this.emitStatus();
     return this.getStatus();
   }
@@ -286,6 +324,7 @@ export class RemoteControlServer {
       code,
       urls,
       name: status.deviceName,
+      deviceId: status.deviceId,
     });
     const qrDataUrl = await QRCode.toDataURL(qrPayloadJson, {
       errorCorrectionLevel: 'M',
@@ -551,6 +590,10 @@ export class RemoteControlServer {
       if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]') {
         return true;
       }
+      if (this.tunnel.url) {
+        const tunnelParsed = new URL(this.tunnel.url);
+        if (parsed.origin === tunnelParsed.origin) return true;
+      }
       const cleanCustom = customUrl.trim();
       if (cleanCustom) {
         const customParsed = new URL(cleanCustom);
@@ -615,6 +658,7 @@ export class RemoteControlServer {
         this.sendJson(res, 200, {
           version: OPENMI_APP_VERSION,
           pid: process.pid,
+          deviceId: status.deviceId,
           hostname: status.deviceName,
           urls: status.urls,
           capabilities: {
@@ -635,6 +679,7 @@ export class RemoteControlServer {
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         });
+        res.flushHeaders?.();
         res.write(': connected\n\n');
         this.sseClients.add(res);
         this.emitStatus();

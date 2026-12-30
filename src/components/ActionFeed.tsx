@@ -13,7 +13,6 @@ import {
   FileText,
   FileX2,
   FolderOpen,
-  History,
   Info,
   Loader2,
   PauseCircle,
@@ -63,9 +62,7 @@ function renderLinkedErrorText(text: string): React.ReactNode {
 interface ActionFeedProps {
   workspace: WorkspaceInfo | null;
   turns: FeedTurn[];
-  undoDisabled?: boolean;
   onPickWorkspace: () => void;
-  onUndoCheckpoint: (checkpointId: string) => void;
   onQuickPrompt: (prompt: string) => void;
 }
 
@@ -392,9 +389,7 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
 export const ActionFeed: React.FC<ActionFeedProps> = ({
   workspace,
   turns,
-  undoDisabled = false,
   onPickWorkspace,
-  onUndoCheckpoint,
   onQuickPrompt,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -626,28 +621,6 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
 
             {turn.status === 'success' && turn.stopInfo && (
               <TurnStopFooter stopInfo={turn.stopInfo} />
-            )}
-
-            {turn.checkpoints.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {turn.checkpoints.map((cp) => (
-                  <button
-                    key={cp.checkpointId}
-                    type="button"
-                    disabled={undoDisabled}
-                    onClick={() => onUndoCheckpoint(cp.checkpointId)}
-                    title={
-                      undoDisabled
-                        ? 'Pause or stop the AI before undoing'
-                        : `Restore exact bytes before: ${cp.summary}`
-                    }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-                  >
-                    <History className="w-3 h-3 text-[var(--text-muted)]" />
-                    <span className="font-mono-code text-[11.5px]">/undo {cp.files[0]}</span>
-                  </button>
-                ))}
-              </div>
             )}
           </motion.div>
         ))}

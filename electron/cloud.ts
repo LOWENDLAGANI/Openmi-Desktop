@@ -13,7 +13,7 @@ import { formatCloudError, sanitizeDesktopErrorMessage } from './errorMessages';
 
 export const OPENMI_SUPABASE_URL = 'https://umjlmqeghfrfpduhkits.supabase.co';
 export const OPENMI_PUBLISHABLE_KEY = 'sb_publishable_5VfWWlMRio4X-dCfq8IZnw_oYPbh6db';
-export const OPENMI_APP_VERSION = '1.7.3';
+export const OPENMI_APP_VERSION = '1.7.4';
 export const OPENMI_PAY_URL = 'https://www.openmi.space/pay';
 export const OPENMI_OAUTH_REDIRECT = 'openmi://auth-callback';
 
@@ -540,6 +540,58 @@ export class OpenmiCloudClient {
       const code = typeof err.code === 'string' ? err.code : typeof err.error === 'string' ? err.error : undefined;
       const msg = typeof err.message === 'string' ? err.message : typeof err.error === 'string' ? err.error : undefined;
       throw new Error(formatCloudError({ status: res.status, code, message: msg }));
+    }
+  }
+
+  private cachedDeviceId: string | null = null;
+
+  getDeviceId(): string {
+    if (!this.cachedDeviceId) {
+      this.cachedDeviceId = computeDesktopDeviceId();
+    }
+    return this.cachedDeviceId;
+  }
+
+  /**
+   * Syncs this Desktop's active Cloudflare Tunnel URL to Openmi Cloud (`user_remote_devices`)
+   * so Openmi Android can auto-reconnect after Desktop restarts without re-scanning QR.
+   * Never uploads secrets or session tokens; returns false silently if not signed in or offline.
+   */
+  async syncRemoteDevice(input: {
+    deviceName: string;
+    tunnelUrl: string;
+    urls: string[];
+    online: boolean;
+  }): Promise<boolean> {
+    try {
+      const session = await this.ensureValidSession();
+      if (!session || !session.userId) return false;
+      const nonLoopbackUrls = input.urls
+        .map((u) => u.trim().replace(/\/+$/, ''))
+        .filter((u) => u && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(u));
+      const res = await fetch(
+        `${OPENMI_SUPABASE_URL}/rest/v1/user_remote_devices?on_conflict=user_id,device_id`,
+        {
+          method: 'POST',
+          headers: {
+            ...this.baseHeaders(session.accessToken),
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify({
+            user_id: session.userId,
+            device_id: this.getDeviceId(),
+            device_name: (input.deviceName || os.hostname() || 'Openmi Desktop').slice(0, 80),
+            tunnel_url: (input.tunnelUrl || '').trim().slice(0, 300),
+            urls: nonLoopbackUrls.slice(0, 10),
+            app_version: OPENMI_APP_VERSION,
+            online: Boolean(input.online),
+            updated_at_ms: Date.now(),
+          }),
+        }
+      );
+      return res.ok;
+    } catch {
+      return false;
     }
   }
 }

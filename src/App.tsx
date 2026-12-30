@@ -256,9 +256,7 @@ export default function App() {
                     <ActionFeed
                       workspace={openmi.workspace}
                       turns={openmi.turns}
-                      undoDisabled={openmi.isRunning && !openmi.isPaused}
                       onPickWorkspace={() => void openmi.pickWorkspace()}
-                      onUndoCheckpoint={requestUndoCheckpoint}
                       onQuickPrompt={(p) => void openmi.sendPrompt(p)}
                     />
 

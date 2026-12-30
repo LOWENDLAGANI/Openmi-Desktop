@@ -318,6 +318,15 @@ function registerIpcHandlers(): void {
   ipcMain.handle('remote/start', async () => {
     const cfg = configStore.load();
     cfg.remote.enabled = true;
+    // If bound to localhost with no custom URL, enable Cloudflare Tunnel automatically
+    // so Android can reach Desktop from any network instead of getting a broken 127.0.0.1 QR.
+    if (
+      !cfg.remote.tunnelEnabled &&
+      (cfg.remote.bindHost === '127.0.0.1' || cfg.remote.bindHost === 'localhost') &&
+      !cfg.remote.customUrl.trim()
+    ) {
+      cfg.remote.tunnelEnabled = true;
+    }
     configStore.save(cfg);
     return remoteServer.start();
   });
@@ -398,6 +407,7 @@ app.whenReady().then(() => {
   );
 
   remoteServer = new RemoteControlServer({
+    userDataDir,
     configStore,
     cloudClient,
     sessionStore,
