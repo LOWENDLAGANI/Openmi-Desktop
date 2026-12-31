@@ -338,6 +338,7 @@ export async function streamLlmStep(options: {
   reasoningEffort?: ReasoningEffort;
   extraTools?: ToolDefinition[];
   toolsOverride?: ToolDefinition[];
+  allowedTools?: string[];
   parallelToolCalls?: boolean;
   includeTools?: boolean;
   callbacks: StreamCallbacks;
@@ -367,6 +368,7 @@ export async function streamLlmStep(options: {
       {
         baseUrl: options.cloudBaseUrl ?? OPENMI_SUPABASE_URL,
         reasoningEffort,
+        allowedTools: options.allowedTools,
         parallelToolCalls: options.parallelToolCalls,
         idleTimeoutMs,
         headersTimeoutMs,
@@ -429,6 +431,7 @@ async function streamOpenmiCloud(
   opts: {
     baseUrl: string;
     reasoningEffort: ReasoningEffort;
+    allowedTools?: string[];
     parallelToolCalls?: boolean;
     idleTimeoutMs: number;
     headersTimeoutMs: number;
@@ -496,6 +499,7 @@ async function streamOpenmiCloud(
           body: JSON.stringify({
             model,
             ...(opts.reasoningEffort !== 'auto' ? { reasoning_effort: opts.reasoningEffort } : {}),
+            ...(opts.allowedTools !== undefined ? { allowed_tools: opts.allowedTools } : {}),
             ...(opts.parallelToolCalls != null ? { parallel_tool_calls: opts.parallelToolCalls } : {}),
             messages,
             ...(tools.length > 0 ? { tools } : {}),

@@ -7,6 +7,27 @@ import type {
 } from './types';
 
 export const COMPUTER_USE_DONE_TOOL = 'computer_use_done';
+export const CLOUD_CU_TOOL_PREFIX = 'mcp__cu__';
+
+export function toCloudWireToolName(name: string): string {
+  return name.startsWith(CLOUD_CU_TOOL_PREFIX) ? name : `${CLOUD_CU_TOOL_PREFIX}${name}`;
+}
+
+export function fromCloudWireToolName(name: string): string {
+  return name.startsWith(CLOUD_CU_TOOL_PREFIX)
+    ? name.slice(CLOUD_CU_TOOL_PREFIX.length)
+    : name;
+}
+
+export function toCloudWireTools(tools: ToolDefinition[]): ToolDefinition[] {
+  return tools.map((t) => ({
+    ...t,
+    function: {
+      ...t.function,
+      name: toCloudWireToolName(t.function.name),
+    },
+  }));
+}
 
 export const COMPUTER_USE_TOOL_NAMES = new Set<string>([
   'get_state',

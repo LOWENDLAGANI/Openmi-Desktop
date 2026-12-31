@@ -21,6 +21,9 @@ import {
   COMPUTER_USE_DONE_TOOL,
   COMPUTER_USE_TOOLS,
   formatActionTarget,
+  fromCloudWireToolName,
+  toCloudWireToolName,
+  toCloudWireTools,
 } from './tools';
 import {
   DEFAULT_COMPUTER_USE_CONFIG,
@@ -95,7 +98,7 @@ interface ScreenshotHistoryMeta {
 }
 
 const COMPUTER_USE_SYSTEM_PROMPT = `You are Openmi Computer-Use, a precise, local-first desktop and browser automation agent.
-You interact with the UI strictly through the provided OS-agnostic JSON tools:
+You interact with the UI strictly through the provided OS-agnostic JSON tools (which may carry an \`mcp__cu__\` prefix on Openmi Cloud — always call the exact tool names exposed in your tool list):
 - get_state(mode: "dom" | "screen")
 - click(x, y, button?, double?, target_label?) — coordinates are NORMALIZED 0 to 1000 on both X and Y axes.
 - type_text(text, target_label?)
@@ -759,14 +762,37 @@ export class ComputerUseHarness {
       throw new Error('ComputerUseHarness requires either cloudClient or a custom llmCaller.');
     }
 
-    return streamLlmStep({
-      source: options.source ?? 'cloud',
+    const source = options.source ?? 'cloud';
+    const isCloud = source === 'cloud';
+
+    const wireTools = isCloud ? toCloudWireTools(COMPUTER_USE_TOOLS) : COMPUTER_USE_TOOLS;
+    const wireMessages: MultimodalLlmMessage[] = isCloud
+      ? params.messages.map((m) => ({
+          ...m,
+          ...(m.name ? { name: toCloudWireToolName(m.name) } : {}),
+          ...(m.tool_calls
+            ? {
+                tool_calls: m.tool_calls.map((tc) => ({
+                  ...tc,
+                  function: {
+                    ...tc.function,
+                    name: toCloudWireToolName(tc.function.name),
+                  },
+                })),
+              }
+            : {}),
+        }))
+      : params.messages;
+
+    const result = await streamLlmStep({
+      source,
       model: params.model,
       provider: options.provider,
       cloudClient: options.cloudClient,
-      messages: params.messages,
+      messages: wireMessages,
       reasoningEffort: params.reasoningEffort,
-      toolsOverride: COMPUTER_USE_TOOLS,
+      toolsOverride: wireTools,
+      ...(isCloud ? { allowedTools: [] } : {}),
       parallelToolCalls: params.parallelToolCalls,
       callbacks: {
         onThinkingDelta: () => {},
@@ -775,6 +801,15 @@ export class ComputerUseHarness {
         signal: params.signal,
       },
     });
+
+    if (!isCloud) return result;
+    return {
+      ...result,
+      toolCalls: result.toolCalls.map((tc) => ({
+        ...tc,
+        name: fromCloudWireToolName(tc.name),
+      })),
+    };
   }
 
   private makeResult(

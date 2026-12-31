@@ -273,7 +273,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'computer_use',
+      name: 'mcp__openmi__computer_use',
       description:
         'Delegate a visual desktop or web-browser UI interaction task to the decoupled Openmi Computer-Use Harness (Capture -> Reason -> Approve -> Act -> Verify). Automatically routes between DeepSeek-V4.1-Flash-1214 (desktop/vision), claude-haiku-5-5 (fast browser), and gpt-6-luna (structured DOM), glides an animated AI cursor on screen, and pauses for user approval on sensitive actions.',
       parameters: {
@@ -304,7 +304,11 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 ];
 
 export const TASK_COMPLETE_TOOL_NAME = 'task_complete';
-export const COMPUTER_USE_TOOL_NAME = 'computer_use';
+export const COMPUTER_USE_TOOL_NAME = 'mcp__openmi__computer_use';
+export const COMPUTER_USE_TOOL_ALIASES = new Set<string>([
+  'mcp__openmi__computer_use',
+  'computer_use',
+]);
 
 export interface ToolExecutionContext {
   sessionId: string;
@@ -346,7 +350,8 @@ export function mapToolToActionType(toolName: string): ActionItemType {
     case 'read_task_output':
     case 'stop_task':
       return 'command';
-    case COMPUTER_USE_TOOL_NAME:
+    case 'mcp__openmi__computer_use':
+    case 'computer_use':
       return 'computer_use';
     default:
       return 'mcp_tool';
