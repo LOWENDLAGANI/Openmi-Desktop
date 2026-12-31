@@ -248,7 +248,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'task_complete',
+      name: 'mcp__openmi__task_complete',
       description:
         'Signal that you have finished the user request (or need user input / are blocked) and are ready to end your turn. Call this only after all requested work and verification are complete.',
       parameters: {
@@ -303,7 +303,11 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   },
 ];
 
-export const TASK_COMPLETE_TOOL_NAME = 'task_complete';
+export const TASK_COMPLETE_TOOL_NAME = 'mcp__openmi__task_complete';
+export const TASK_COMPLETE_TOOL_ALIASES = new Set<string>([
+  'mcp__openmi__task_complete',
+  'task_complete',
+]);
 export const COMPUTER_USE_TOOL_NAME = 'mcp__openmi__computer_use';
 export const COMPUTER_USE_TOOL_ALIASES = new Set<string>([
   'mcp__openmi__computer_use',
@@ -484,7 +488,8 @@ export async function executeTool(
         return execStopTask(args);
       case 'web_fetch':
         return await execWebFetch(args, ctx);
-      case TASK_COMPLETE_TOOL_NAME: {
+      case 'mcp__openmi__task_complete':
+      case 'task_complete': {
         const rawStatus = typeof args.status === 'string' ? args.status.trim().toLowerCase() : 'completed';
         const status =
           rawStatus === 'needs_input' || rawStatus === 'blocked' ? rawStatus : 'completed';

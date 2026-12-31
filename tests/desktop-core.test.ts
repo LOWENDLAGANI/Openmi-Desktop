@@ -15,11 +15,13 @@ import { buildAnthropicMessages, parseToolArguments, streamLlmStep } from '../el
 import { McpManager } from '../electron/agent/mcp';
 import { PathGuard } from '../electron/agent/pathGuard';
 import {
+  AGENT_TOOLS,
   applyFileEdit,
   assertSafeWebFetchUrl,
   executeTool,
   isPrivateOrLocalIp,
   parseRequestedCommandTimeoutMs,
+  TASK_COMPLETE_TOOL_NAME,
 } from '../electron/agent/tools';
 import type { AgentEvent, SessionRecord } from '../electron/agent/types';
 import { OpenmiCloudClient } from '../electron/cloud';
@@ -1535,7 +1537,7 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
                         id: 'call_done_1',
                         type: 'function',
                         function: {
-                          name: 'task_complete',
+                          name: TASK_COMPLETE_TOOL_NAME,
                           arguments: '{"status":"completed","summary":"Checked workspace."}',
                         },
                       },
@@ -1813,6 +1815,16 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
     assert.equal(stopEv.stopInfo?.toolCalls, 1);
     assert.equal(stopEv.stopInfo?.completionNudges, 2);
     assert.equal(stopEv.stopInfo?.provider, 'Custom OpenAI-Compatible');
+
+    assert.match(
+      TASK_COMPLETE_TOOL_NAME,
+      /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/,
+      'TASK_COMPLETE_TOOL_NAME must use mcp__<ns>__<tool> naming so Openmi Cloud /functions/v1/chat forwards it'
+    );
+    assert.ok(
+      AGENT_TOOLS.some((t) => t.function.name === TASK_COMPLETE_TOOL_NAME),
+      'AGENT_TOOLS must expose TASK_COMPLETE_TOOL_NAME'
+    );
 
     const { completed: tcEv, events: tcEvents } = await runScenario('tool_then_task_complete', 'ses_stop_tc');
     assert.equal(tcEv.status, 'success');

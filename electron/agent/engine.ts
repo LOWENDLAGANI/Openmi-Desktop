@@ -38,6 +38,7 @@ import {
   executeTool,
   mapToolToActionType,
   parseRequestedCommandTimeoutMs,
+  TASK_COMPLETE_TOOL_ALIASES,
   TASK_COMPLETE_TOOL_NAME,
 } from './tools';
 import {
@@ -969,8 +970,8 @@ export class OpenmiAgentEngine {
           return;
         }
 
-        const regularToolCalls = stepResult.toolCalls.filter((tc) => tc.name !== TASK_COMPLETE_TOOL_NAME);
-        const completionCalls = stepResult.toolCalls.filter((tc) => tc.name === TASK_COMPLETE_TOOL_NAME);
+        const regularToolCalls = stepResult.toolCalls.filter((tc) => !TASK_COMPLETE_TOOL_ALIASES.has(tc.name));
+        const completionCalls = stepResult.toolCalls.filter((tc) => TASK_COMPLETE_TOOL_ALIASES.has(tc.name));
 
         continuations = 0;
         emptyRetries = 0;
@@ -1325,7 +1326,7 @@ export class OpenmiAgentEngine {
                 name: tc.name,
                 content: tc.parseError
                   ? `Error: Invalid JSON arguments for tool "${tc.name}": ${tc.parseError}. Retry with valid JSON arguments.`
-                  : 'Deferred because another task_complete call in this step had invalid arguments.',
+                  : `Deferred because another ${TASK_COMPLETE_TOOL_NAME} call in this step had invalid arguments.`,
               });
             }
             continue;
@@ -1338,7 +1339,7 @@ export class OpenmiAgentEngine {
                 tool_call_id: tc.id,
                 name: tc.name,
                 content:
-                  'Cannot end the turn yet because another tool call in this step failed. Inspect the error, resolve it, and call task_complete once finished.',
+                  `Cannot end the turn yet because another tool call in this step failed. Inspect the error, resolve it, and call ${TASK_COMPLETE_TOOL_NAME} once finished.`,
               });
             }
             continue;
