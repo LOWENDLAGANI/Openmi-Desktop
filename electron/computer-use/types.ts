@@ -7,6 +7,7 @@ export type ComputerUseStateMode = 'dom' | 'screen';
 export type ComputerUseActionName =
   | 'get_state'
   | 'click'
+  | 'click_element'
   | 'type_text'
   | 'press_key'
   | 'scroll'
@@ -35,6 +36,34 @@ export interface ScreenCoords {
   y: number;
 }
 
+export interface UiElementBounds {
+  /** Normalized 0-1000 left coordinate on the primary display. */
+  x: number;
+  /** Normalized 0-1000 top coordinate on the primary display. */
+  y: number;
+  /** Normalized 0-1000 width on the primary display. */
+  width: number;
+  /** Normalized 0-1000 height on the primary display. */
+  height: number;
+}
+
+export interface UiElementInfo {
+  /** 1-based numbered ID from the latest get_state UI Automation snapshot. */
+  id: number;
+  /** UI Automation control type / role (e.g. "Button", "Edit", "MenuItem"). */
+  role: string;
+  /** Accessible element name (never includes password values). */
+  name: string;
+  /** Normalized 0-1000 bounding box on the primary display. */
+  bounds: UiElementBounds;
+  /** Foreground window title at capture time. */
+  windowTitle?: string;
+  /** Foreground window handle (HWND) string at capture time. */
+  windowHandle?: string;
+  /** True when UI Automation reports IsPassword on the element. */
+  isPassword?: boolean;
+}
+
 export interface ComputerUseActionEvent {
   id: string;
   action: ComputerUseActionName | 'emergency_stop';
@@ -57,6 +86,10 @@ export interface ComputerUseState {
   width?: number;
   height?: number;
   domTree?: string;
+  /** Numbered visible, enabled, interactive elements in the foreground window (OS driver). */
+  uiElements?: UiElementInfo[];
+  /** Foreground window handle (HWND) string captured with state (OS driver). */
+  windowHandle?: string;
   url?: string;
   title?: string;
 }
@@ -64,6 +97,12 @@ export interface ComputerUseState {
 export interface ClickOptions {
   x: number;
   y: number;
+  button?: 'left' | 'right';
+  double?: boolean;
+}
+
+export interface ClickElementOptions {
+  id: number;
   button?: 'left' | 'right';
   double?: boolean;
 }
@@ -96,6 +135,15 @@ export interface ExecutionDriver {
   typeText(text: string): Promise<DriverActionResult>;
   pressKey(keys: string[]): Promise<DriverActionResult>;
   scroll(options: ScrollOptions): Promise<DriverActionResult>;
+
+  /** OS-driver UI Automation click by numbered element ID (re-verifies before clicking). */
+  clickElement?(options: ClickElementOptions): Promise<DriverActionResult>;
+  /** Look up a cached interactive UI element from the latest OS state snapshot. */
+  getUiElementById?(id: number): UiElementInfo | null;
+  /** Look up the interactive UI element at normalized 0-1000 screen coordinates (OS driver). */
+  getElementAtPoint?(coords: NormalizedCoords): Promise<UiElementInfo | null>;
+  /** Return the current foreground window handle/identity (OS driver). */
+  getForegroundWindowHandle?(): Promise<string | null>;
 
   /** Browser-driver-only structured DOM actions. */
   fillDomElement?(selector: string, value: string): Promise<DriverActionResult>;

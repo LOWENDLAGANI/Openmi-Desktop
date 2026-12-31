@@ -37,6 +37,7 @@ import {
   type DriverActionResult,
   type ExecutionDriver,
   type NormalizedCoords,
+  type UiElementInfo,
 } from './types';
 
 export interface ComputerUseApprovalRequest {
@@ -104,7 +105,8 @@ interface ScreenshotHistoryMeta {
 const COMPUTER_USE_SYSTEM_PROMPT = `You are Openmi Computer-Use, a precise, local-first desktop and browser automation agent.
 You interact with the UI strictly through the provided OS-agnostic JSON tools (which may carry an \`mcp__cu__\` prefix on Openmi Cloud — always call the exact tool names exposed in your tool list):
 - get_state(mode: "dom" | "screen")
-- click(x, y, button?, double?, target_label?) — coordinates are NORMALIZED 0 to 1000 on both X and Y axes.
+- click_element(id, button?, double?) — OS driver: click a numbered interactive UI element from the latest get_state element list (re-verifies before clicking); prefer this over click(x, y) when an element ID is available.
+- click(x, y, button?, double?, target_label?) — fallback coordinate click; coordinates are NORMALIZED 0 to 1000 on both X and Y axes.
 - type_text(text, target_label?)
 - press_key(keys)
 - scroll(x, y, direction, amount)
@@ -114,9 +116,10 @@ You interact with the UI strictly through the provided OS-agnostic JSON tools (w
 
 Rules:
 1. Always provide a concise target_label on click and type_text calls so the user and safety system know what element is targeted.
-2. You may batch safe sequential UI actions in parallel tool calls (e.g., click input -> type_text -> press_key ["tab"]), EXCEPT never batch sensitive actions (Submit, Pay, Confirm, Delete, Login).
-3. After each action batch, you will automatically receive a fresh verified state/screenshot (~500ms later). Inspect it to confirm the UI actually changed before continuing.
-4. Call computer_use_done as soon as the user's goal is achieved or if you hit a CAPTCHA/blocker.`;
+2. On desktop (OS driver), prefer click_element(id) from the numbered interactive elements list. If click_element reports a stale element error, call get_state to refresh before retrying.
+3. You may batch safe sequential UI actions in parallel tool calls (e.g., click input -> type_text -> press_key ["tab"]), EXCEPT never batch sensitive actions (Submit, Pay, Confirm, Delete, Login).
+4. After each action batch, you will automatically receive a fresh verified state/screenshot (~500ms later). Inspect it to confirm the UI actually changed before continuing.
+5. Call computer_use_done as soon as the user's goal is achieved or if you hit a CAPTCHA/blocker.`;
 
 /**
  * Prunes older screenshots from multimodal message history so only the latest
@@ -227,6 +230,18 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+function formatUiElementsList(elements: UiElementInfo[], windowTitle?: string): string {
+  const header = windowTitle
+    ? `Interactive UI Elements in foreground window "${windowTitle}" (${elements.length} shown):`
+    : `Interactive UI Elements (${elements.length} shown):`;
+  const lines = elements.map((el) => {
+    const b = el.bounds;
+    const namePart = el.name ? ` "${el.name}"` : '';
+    return `[${el.id}] ${el.role}${namePart} bounds=(${b.x},${b.y},${b.width},${b.height})`;
+  });
+  return `${header}\n${lines.join('\n')}`;
+}
+
 function stateToUserMessage(state: ComputerUseState, preamble: string): MultimodalLlmMessage {
   const headerLines = [
     preamble,
@@ -248,15 +263,27 @@ function stateToUserMessage(state: ComputerUseState, preamble: string): Multimod
         },
       },
     ];
+    if (state.uiElements && state.uiElements.length > 0) {
+      parts.push({
+        type: 'text',
+        text: `\n${formatUiElementsList(state.uiElements, state.title)}`,
+      });
+    }
     if (state.domTree) {
       parts.push({ type: 'text', text: `\nDOM Tree:\n${state.domTree}` });
     }
     return { role: 'user', content: parts };
   }
 
+  const fallbackBody = state.domTree
+    ? state.domTree
+    : state.uiElements && state.uiElements.length > 0
+      ? formatUiElementsList(state.uiElements, state.title)
+      : '(no DOM tree available)';
+
   return {
     role: 'user',
-    content: `${headerLines.join('\n')}\n\n${state.domTree ?? '(no DOM tree available)'}`,
+    content: `${headerLines.join('\n')}\n\n${fallbackBody}`,
   };
 }
 
@@ -454,8 +481,16 @@ export class ComputerUseHarness {
 
         let mutatedUiInBatch = false;
         const batchSummaries: string[] = [];
+        let batchWindowHandle: string | null = null;
+        if (llmResult.toolCalls.length > 1) {
+          batchWindowHandle =
+            (await driver.getForegroundWindowHandle?.().catch(() => null)) ??
+            lastState?.windowHandle ??
+            null;
+        }
 
-        for (const tc of llmResult.toolCalls) {
+        for (let tcIdx = 0; tcIdx < llmResult.toolCalls.length; tcIdx++) {
+          const tc = llmResult.toolCalls[tcIdx];
           if (internalAbort.signal.aborted) {
             return this.makeResult('aborted', 'Emergency stop triggered mid-batch.', {
               steps,
@@ -466,7 +501,7 @@ export class ComputerUseHarness {
             });
           }
 
-          const actionName = tc.name as ComputerUseActionName;
+          const actionName = fromCloudWireToolName(tc.name) as ComputerUseActionName;
           const args = tc.arguments ?? {};
 
           if (actionName === COMPUTER_USE_DONE_TOOL) {
@@ -494,28 +529,55 @@ export class ComputerUseHarness {
           }
 
           const actionId = `cu_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-          const target = formatActionTarget(actionName, args);
-          const coords =
+          let coords: NormalizedCoords | undefined =
             typeof args.x === 'number' && typeof args.y === 'number'
               ? { x: clampNormalized(args.x), y: clampNormalized(args.y) }
               : undefined;
+
+          // Resolve real UI element metadata for safety checks (never rely solely on model target_label)
+          let resolvedElement: UiElementInfo | null = null;
+          let unidentifiedClick = false;
+          if (actionName === 'click_element') {
+            const elId = Math.floor(Number(args.id ?? 0));
+            resolvedElement = driver.getUiElementById?.(elId) ?? null;
+            if (resolvedElement && resolvedElement.bounds.width > 0 && resolvedElement.bounds.height > 0) {
+              coords = {
+                x: clampNormalized(resolvedElement.bounds.x + resolvedElement.bounds.width / 2),
+                y: clampNormalized(resolvedElement.bounds.y + resolvedElement.bounds.height / 2),
+              };
+            }
+          } else if (actionName === 'click' && coords && driver.getElementAtPoint) {
+            resolvedElement = await driver.getElementAtPoint(coords).catch(() => null);
+            const identifiable = Boolean(resolvedElement && resolvedElement.name.trim().length > 0);
+            if (!identifiable) {
+              unidentifiedClick = true;
+            }
+          }
+
+          const target = formatActionTarget(actionName, args, resolvedElement);
 
           const sensitivity = classifyActionSensitivity({
             action: actionName,
             args,
             contextUrl: lastState?.url,
             contextTitle: lastState?.title,
+            element: resolvedElement,
           });
 
-          const needsApproval = this.shouldRequestApproval(
-            cfg.approvalMode,
-            actionName,
-            sensitivity.sensitive
-          );
+          const requiresApprovalForUnidentified =
+            unidentifiedClick && cfg.approvalMode === 'auto';
+          const needsApproval =
+            this.shouldRequestApproval(cfg.approvalMode, actionName, sensitivity.sensitive) ||
+            requiresApprovalForUnidentified;
+          const approvalReason =
+            sensitivity.reason ??
+            (requiresApprovalForUnidentified
+              ? `Unidentified UI element at (${coords?.x ?? 0}, ${coords?.y ?? 0}) — approval required in auto mode`
+              : `Approve ${target} (${cfg.approvalMode} mode)`);
 
           const screenCoords = coords ? driver.resolveScreenCoords?.(coords) ?? null : null;
 
-          // Approve step (suggest mode: every action; auto mode: sensitive actions only; full-auto: never)
+          // Approve step (suggest mode: every action; auto mode: sensitive + unidentified click; full-auto: never)
           if (needsApproval) {
             emitAction({
               id: actionId,
@@ -526,8 +588,8 @@ export class ComputerUseHarness {
               timestamp: new Date().toISOString(),
               driver: driver.kind,
               model: route.model,
-              sensitive: sensitivity.sensitive,
-              detail: sensitivity.reason ?? `Approval required (${cfg.approvalMode} mode)`,
+              sensitive: sensitivity.sensitive || requiresApprovalForUnidentified,
+              detail: approvalReason,
             });
 
             if (screenCoords) {
@@ -537,9 +599,9 @@ export class ComputerUseHarness {
             const decision = await options.requestApproval({
               action: actionName,
               target,
-              reason: sensitivity.reason ?? `Approve ${target} (${cfg.approvalMode} mode)`,
+              reason: approvalReason,
               coords,
-              sensitive: sensitivity.sensitive,
+              sensitive: sensitivity.sensitive || requiresApprovalForUnidentified,
             });
 
             if (decision !== 'approve' || internalAbort.signal.aborted) {
@@ -552,7 +614,7 @@ export class ComputerUseHarness {
                 timestamp: new Date().toISOString(),
                 driver: driver.kind,
                 model: route.model,
-                sensitive: sensitivity.sensitive,
+                sensitive: sensitivity.sensitive || requiresApprovalForUnidentified,
               });
               messages.push({
                 role: 'tool',
@@ -577,9 +639,12 @@ export class ComputerUseHarness {
             sensitive: sensitivity.sensitive,
           });
 
-          if (screenCoords && (actionName === 'click' || actionName === 'scroll')) {
+          if (
+            screenCoords &&
+            (actionName === 'click' || actionName === 'click_element' || actionName === 'scroll')
+          ) {
             await overlay.glideTo(screenCoords, target);
-            if (actionName === 'click') {
+            if (actionName === 'click' || actionName === 'click_element') {
               await overlay.pulseClick(screenCoords, target, Boolean(args.double));
             }
           }
@@ -625,10 +690,52 @@ export class ComputerUseHarness {
               args.mode === 'dom' && driver.kind === 'browser' ? 'dom' : 'screen';
             currentStateMode = requestedMode;
             lastState = await driver.getState(requestedMode);
+            if (lastState.windowHandle) {
+              batchWindowHandle = lastState.windowHandle;
+            }
             const idx = messages.length;
             messages.push(stateToUserMessage(lastState, `Captured ${requestedMode} state:`));
             if (lastState.screenshotBase64) {
               screenshotMeta.set(idx, `get_state(${requestedMode})`);
+            }
+          }
+
+          // Guard parallel batches: stop remaining actions if the foreground window changed unexpectedly
+          if (
+            llmResult.toolCalls.length > 1 &&
+            tcIdx < llmResult.toolCalls.length - 1 &&
+            actionName !== 'get_state' &&
+            actionResult.ok &&
+            batchWindowHandle &&
+            driver.getForegroundWindowHandle
+          ) {
+            const currentWindowHandle = await driver
+              .getForegroundWindowHandle()
+              .catch(() => null);
+            if (currentWindowHandle && currentWindowHandle !== batchWindowHandle) {
+              for (let remIdx = tcIdx + 1; remIdx < llmResult.toolCalls.length; remIdx++) {
+                const rem = llmResult.toolCalls[remIdx];
+                const remAction = fromCloudWireToolName(rem.name) as ComputerUseActionName;
+                const remTarget = formatActionTarget(remAction, rem.arguments ?? {});
+                emitAction({
+                  id: `cu_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+                  action: remAction,
+                  target: remTarget,
+                  status: 'aborted',
+                  timestamp: new Date().toISOString(),
+                  driver: driver.kind,
+                  model: route.model,
+                  detail: 'Stopped parallel batch: foreground window changed unexpectedly.',
+                });
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: rem.id,
+                  name: rem.name,
+                  content:
+                    'BATCH STOPPED: Foreground window changed unexpectedly after the previous action. Re-inspect the updated state before continuing.',
+                });
+              }
+              break;
             }
           }
         }
@@ -718,6 +825,18 @@ export class ComputerUseHarness {
         return driver.click({
           x: Number(args.x ?? 0),
           y: Number(args.y ?? 0),
+          button: args.button === 'right' ? 'right' : 'left',
+          double: Boolean(args.double),
+        });
+      case 'click_element':
+        if (!driver.clickElement) {
+          return {
+            ok: false,
+            summary: 'click_element is only supported by NativeOSDriver',
+          };
+        }
+        return driver.clickElement({
+          id: Number(args.id ?? 0),
           button: args.button === 'right' ? 'right' : 'left',
           double: Boolean(args.double),
         });

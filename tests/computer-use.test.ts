@@ -3,17 +3,29 @@ import test from 'node:test';
 import {
   classifyActionSensitivity,
   COMPUTER_USE_MODELS,
+  COMPUTER_USE_TOOL_NAMES,
+  COMPUTER_USE_TOOLS,
   ComputerUseHarness,
   denormalizeCoords,
+  fromCloudWireToolName,
+  physicalBoundsToNormalized,
+  physicalToLogicalCoords,
   pruneScreenshotHistory,
+  resolveWinKeyCombo,
   routeComputerUseModel,
+  toCloudWireToolName,
+  toCloudWireTools,
+  toPhysicalCoords,
   trimMessagesToTokenBudget,
+  verifyElementBeforeClick,
+  VK_LWIN,
   type ComputerUseActionEvent,
   type ComputerUseState,
   type CursorOverlayController,
   type ExecutionDriver,
   type NormalizedCoords,
   type ScreenCoords,
+  type UiElementInfo,
 } from '../electron/computer-use';
 import type { MultimodalLlmMessage, StreamTurnResult } from '../electron/agent/llm';
 
@@ -325,4 +337,358 @@ test('ComputerUseHarness emergency stop aborts immediately and releases inputs',
   assert.equal(res.status, 'aborted');
   assert.equal(released(), true);
   assert.ok(overlayCalls.includes('hide'));
+});
+
+test('Windows key mapping: maps win/meta/super to VK_LWIN with extended flag, supports combos, blocks Win+L & Ctrl+Alt+Del, rejects unknown keys', () => {
+  // Win/Meta/Super alone
+  for (const alias of ['win', 'meta', 'super', 'Win', 'SUPER']) {
+    const res = resolveWinKeyCombo([alias]);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.keys.length, 1);
+      assert.equal(res.keys[0].vk, VK_LWIN);
+      assert.equal(res.keys[0].extended, true);
+    }
+  }
+
+  // Win+R and Win+D combos
+  const winR = resolveWinKeyCombo(['win', 'r']);
+  assert.equal(winR.ok, true);
+  if (winR.ok) {
+    assert.deepEqual(
+      winR.keys.map((k) => ({ vk: k.vk, extended: k.extended })),
+      [
+        { vk: VK_LWIN, extended: true },
+        { vk: 0x52, extended: false },
+      ]
+    );
+  }
+
+  const winD = resolveWinKeyCombo(['super', 'd']);
+  assert.equal(winD.ok, true);
+  if (winD.ok) {
+    assert.deepEqual(
+      winD.keys.map((k) => ({ vk: k.vk, extended: k.extended })),
+      [
+        { vk: VK_LWIN, extended: true },
+        { vk: 0x44, extended: false },
+      ]
+    );
+  }
+
+  // Unknown keys return clear error instead of silently dropping
+  const unknownSingle = resolveWinKeyCombo(['notarealkey']);
+  assert.equal(unknownSingle.ok, false);
+  if (!unknownSingle.ok) {
+    assert.match(unknownSingle.error, /unknown key/i);
+  }
+
+  const unknownInCombo = resolveWinKeyCombo(['ctrl', 'mystery']);
+  assert.equal(unknownInCombo.ok, false);
+  if (!unknownInCombo.ok) {
+    assert.match(unknownInCombo.error, /mystery/i);
+  }
+
+  // Blocked Win+L in any alias or order
+  for (const combo of [
+    ['win', 'l'],
+    ['meta', 'L'],
+    ['super', 'l'],
+    ['l', 'win'],
+  ]) {
+    const blocked = resolveWinKeyCombo(combo);
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.match(blocked.error, /win\+l/i);
+    }
+  }
+
+  // Blocked Ctrl+Alt+Del in any alias or order
+  for (const combo of [
+    ['ctrl', 'alt', 'del'],
+    ['control', 'alt', 'delete'],
+    ['alt', 'ctrl', 'delete'],
+  ]) {
+    const blocked = resolveWinKeyCombo(combo);
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.match(blocked.error, /ctrl\+alt\+del/i);
+    }
+  }
+});
+
+test('DPI coordinate conversion: toPhysicalCoords applies scaling exactly once and converts UIA physical bounds', () => {
+  // 1920x1080 physical display at 125% scaling -> 1536x864 logical DIPs
+  const bounds125 = { x: 0, y: 0, width: 1536, height: 864, scaleFactor: 1.25 };
+  const mid = toPhysicalCoords({ x: 500, y: 500 }, bounds125);
+  assert.equal(mid.logical.x, Math.round(0.5 * 1535));
+  assert.equal(mid.logical.y, Math.round(0.5 * 863));
+  assert.equal(mid.physical.x, Math.round(mid.logical.x * 1.25));
+  assert.equal(mid.physical.y, Math.round(mid.logical.y * 1.25));
+  // Verify not double-scaled (would be ~1200 instead of ~960)
+  assert.ok(Math.abs(mid.physical.x - 960) <= 2);
+  assert.ok(Math.abs(mid.physical.y - 540) <= 2);
+
+  // 3840x2160 physical display at 200% scaling -> 1920x1080 logical DIPs
+  const bounds200 = { x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 2 };
+  const corner = toPhysicalCoords({ x: 1000, y: 1000 }, bounds200);
+  assert.equal(corner.logical.x, 1919);
+  assert.equal(corner.logical.y, 1079);
+  assert.equal(corner.physical.x, 3838);
+  assert.equal(corner.physical.y, 2158);
+
+  // Round-trip physical -> logical
+  const back = physicalToLogicalCoords({ x: 1920, y: 1080 }, bounds200);
+  assert.equal(back.x, 960);
+  assert.equal(back.y, 540);
+
+  // UIA physical rectangle -> normalized 0-1000
+  const normBounds = physicalBoundsToNormalized(
+    { x: 960, y: 540, width: 192, height: 108 },
+    bounds125
+  );
+  assert.equal(normBounds.x, 500);
+  assert.equal(normBounds.y, 500);
+  assert.equal(normBounds.width, 100);
+  assert.equal(normBounds.height, 100);
+});
+
+test('Stale element verification: clicks updated center when moved and rejects missing, renamed, disabled, or switched-window elements', () => {
+  const expected: UiElementInfo = {
+    id: 3,
+    role: 'Button',
+    name: 'Save',
+    bounds: { x: 100, y: 100, width: 80, height: 40 },
+    windowHandle: '1001',
+    windowTitle: 'Notepad',
+  };
+
+  // Element still exists with same name & window, moved slightly -> returns NEW center
+  const moved = verifyElementBeforeClick(expected, {
+    exists: true,
+    enabled: true,
+    offscreen: false,
+    name: 'Save',
+    windowHandle: '1001',
+    bounds: { x: 200, y: 300, width: 80, height: 40 },
+  });
+  assert.equal(moved.ok, true);
+  if (moved.ok) {
+    assert.deepEqual(moved.center, { x: 240, y: 320 });
+  }
+
+  // Missing snapshot entry
+  const missing = verifyElementBeforeClick(null, { exists: true });
+  assert.equal(missing.ok, false);
+
+  // Element disappeared
+  const gone = verifyElementBeforeClick(expected, { exists: false });
+  assert.equal(gone.ok, false);
+  if (!gone.ok) assert.match(gone.reason, /no longer exists/i);
+
+  // Foreground window changed
+  const wrongWindow = verifyElementBeforeClick(expected, {
+    exists: true,
+    enabled: true,
+    offscreen: false,
+    name: 'Save',
+    windowHandle: '2002',
+    bounds: expected.bounds,
+  });
+  assert.equal(wrongWindow.ok, false);
+  if (!wrongWindow.ok) assert.match(wrongWindow.reason, /window changed/i);
+
+  // Name changed
+  const renamed = verifyElementBeforeClick(expected, {
+    exists: true,
+    enabled: true,
+    offscreen: false,
+    name: 'Delete',
+    windowHandle: '1001',
+    bounds: expected.bounds,
+  });
+  assert.equal(renamed.ok, false);
+  if (!renamed.ok) assert.match(renamed.reason, /name changed/i);
+
+  // Disabled
+  const disabled = verifyElementBeforeClick(expected, {
+    exists: true,
+    enabled: false,
+    offscreen: false,
+    name: 'Save',
+    windowHandle: '1001',
+    bounds: expected.bounds,
+  });
+  assert.equal(disabled.ok, false);
+});
+
+test('click_element schema & Openmi Cloud wire name mapping', () => {
+  assert.equal(COMPUTER_USE_TOOL_NAMES.has('click_element'), true);
+  assert.ok(COMPUTER_USE_TOOLS.some((t) => t.function.name === 'click_element'));
+  assert.equal(toCloudWireToolName('click_element'), 'mcp__cu__click_element');
+  assert.equal(fromCloudWireToolName('mcp__cu__click_element'), 'click_element');
+  const wire = toCloudWireTools(COMPUTER_USE_TOOLS);
+  assert.ok(wire.some((t) => t.function.name === 'mcp__cu__click_element'));
+});
+
+test('Safety: real element sensitivity, unidentified click(x, y) auto approval, and parallel batch stop on foreground window change', async () => {
+  // Real element name overrides benign model target_label
+  const realSensitive = classifyActionSensitivity({
+    action: 'click',
+    args: { x: 500, y: 500, target_label: 'Next' },
+    element: { name: 'Confirm Payment', role: 'Button' },
+  });
+  assert.equal(realSensitive.sensitive, true);
+
+  // Password element is always sensitive
+  const realPassword = classifyActionSensitivity({
+    action: 'click_element',
+    args: { id: 2 },
+    element: { name: 'PIN', role: 'Edit', isPassword: true },
+  });
+  assert.equal(realPassword.sensitive, true);
+
+  // Harness integration: unidentified click asks for approval in auto mode, and batch stops on window switch
+  let activeHwnd = '1001';
+  const executed: string[] = [];
+  const approvals: Array<{ action: string; reason: string }> = [];
+
+  const osDriver: ExecutionDriver = {
+    name: 'MockOSDriver',
+    kind: 'os',
+    async getState(): Promise<ComputerUseState> {
+      return {
+        mode: 'screen',
+        driver: 'os',
+        timestamp: new Date().toISOString(),
+        width: 1280,
+        height: 720,
+        title: activeHwnd === '1001' ? 'Editor' : 'Unexpected Dialog',
+        windowHandle: activeHwnd,
+        mimeType: 'image/jpeg',
+        screenshotBase64: 'FAKE',
+        uiElements: [
+          {
+            id: 1,
+            role: 'Button',
+            name: 'Open Dialog',
+            bounds: { x: 100, y: 100, width: 80, height: 40 },
+            windowHandle: activeHwnd,
+          },
+        ],
+      };
+    },
+    resolveScreenCoords(c) {
+      return denormalizeCoords(c, { x: 0, y: 0, width: 1280, height: 720 });
+    },
+    getUiElementById(id) {
+      if (id === 1) {
+        return {
+          id: 1,
+          role: 'Button',
+          name: 'Open Dialog',
+          bounds: { x: 100, y: 100, width: 80, height: 40 },
+          windowHandle: '1001',
+        };
+      }
+      return null;
+    },
+    async getElementAtPoint(coords) {
+      // (300, 300) cannot be identified; (140, 120) is safe
+      if (coords.x === 300 && coords.y === 300) return null;
+      return {
+        id: 0,
+        role: 'Button',
+        name: 'Search',
+        bounds: { x: 100, y: 100, width: 80, height: 40 },
+      };
+    },
+    async getForegroundWindowHandle() {
+      return activeHwnd;
+    },
+    async clickElement(opts) {
+      executed.push(`click_element:${opts.id}`);
+      // Simulate clicking element #1 opening a new foreground window mid-batch
+      activeHwnd = '2002';
+      return { ok: true, summary: `Clicked element #${opts.id}` };
+    },
+    async click(opts) {
+      executed.push(`click:${opts.x},${opts.y}`);
+      return { ok: true, summary: `Clicked (${opts.x}, ${opts.y})` };
+    },
+    async typeText(text) {
+      executed.push(`type:${text}`);
+      return { ok: true, summary: `Typed ${text}` };
+    },
+    async pressKey(keys) {
+      executed.push(`key:${keys.join('+')}`);
+      return { ok: true, summary: `Pressed ${keys.join('+')}` };
+    },
+    async scroll() {
+      return { ok: true, summary: 'Scrolled' };
+    },
+    async releaseAllInputs() {},
+    async dispose() {},
+  };
+
+  const { overlay } = createMockOverlay();
+  const harness = new ComputerUseHarness();
+  const controller = new AbortController();
+  let step = 0;
+
+  const res = await harness.run({
+    goal: 'Test unidentified click approval and batch window switch stop',
+    driver: osDriver,
+    overlay,
+    config: { approvalMode: 'auto', verifyDelayMs: 5, maxSteps: 5 },
+    signal: controller.signal,
+    requestApproval: async (req) => {
+      approvals.push({ action: req.action, reason: req.reason });
+      return 'approve';
+    },
+    llmCaller: async (): Promise<StreamTurnResult> => {
+      step++;
+      if (step === 1) {
+        // Click at unidentified point (300, 300) -> MUST ask approval in auto mode
+        return {
+          text: '',
+          thinking: '',
+          finishReason: 'tool_calls',
+          hadThinking: false,
+          toolCalls: [
+            { id: 'u1', name: 'click', arguments: { x: 300, y: 300, target_label: 'Blank area' } },
+          ],
+        };
+      }
+      if (step === 2) {
+        // Parallel batch: click_element #1 switches activeHwnd to 2002 -> type_text MUST be stopped!
+        return {
+          text: '',
+          thinking: '',
+          finishReason: 'tool_calls',
+          hadThinking: false,
+          toolCalls: [
+            { id: 'b1', name: 'click_element', arguments: { id: 1 } },
+            { id: 'b2', name: 'type_text', arguments: { text: 'should not type into wrong window' } },
+          ],
+        };
+      }
+      return {
+        text: '',
+        thinking: '',
+        finishReason: 'tool_calls',
+        hadThinking: false,
+        toolCalls: [
+          { id: 'd1', name: 'computer_use_done', arguments: { summary: 'Done', status: 'completed' } },
+        ],
+      };
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].action, 'click');
+  assert.match(approvals[0].reason, /unidentified/i);
+  assert.deepEqual(executed, ['click:300,300', 'click_element:1']);
+  assert.ok(res.events.some((e) => e.action === 'type_text' && e.status === 'aborted'));
 });

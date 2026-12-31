@@ -4,6 +4,7 @@ import type {
   NormalizedCoords,
   ScreenCoords,
   SensitivityCheckResult,
+  UiElementInfo,
 } from './types';
 
 export const COMPUTER_USE_DONE_TOOL = 'computer_use_done';
@@ -32,6 +33,7 @@ export function toCloudWireTools(tools: ToolDefinition[]): ToolDefinition[] {
 export const COMPUTER_USE_TOOL_NAMES = new Set<string>([
   'get_state',
   'click',
+  'click_element',
   'type_text',
   'press_key',
   'scroll',
@@ -50,7 +52,7 @@ export const COMPUTER_USE_TOOLS: ToolDefinition[] = [
     function: {
       name: 'get_state',
       description:
-        'Capture the current UI state. Use mode="dom" for a simplified accessibility/DOM tree in browser tasks, or mode="screen" for a downscaled screenshot (normalized 0-1000 coordinate space).',
+        'Capture the current UI state. Use mode="dom" for a simplified accessibility/DOM tree in browser tasks, or mode="screen" for a downscaled screenshot (normalized 0-1000 coordinate space) plus numbered foreground interactive UI elements on desktop.',
       parameters: {
         type: 'object',
         properties: {
@@ -69,7 +71,7 @@ export const COMPUTER_USE_TOOLS: ToolDefinition[] = [
     function: {
       name: 'click',
       description:
-        'Click at normalized coordinates (x: 0-1000, y: 0-1000) where (0,0) is top-left and (1000,1000) is bottom-right.',
+        'Fallback coordinate click at normalized coordinates (x: 0-1000, y: 0-1000) where (0,0) is top-left and (1000,1000) is bottom-right. Prefer click_element(id) on OS tasks when a numbered element is available.',
       parameters: {
         type: 'object',
         properties: {
@@ -90,6 +92,34 @@ export const COMPUTER_USE_TOOLS: ToolDefinition[] = [
           },
         },
         required: ['x', 'y'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'click_element',
+      description:
+        'OS driver: click a numbered interactive UI element from the latest get_state element list. Re-verifies that the element still exists with the same name and window before clicking its current center; returns a stale error if the UI changed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'integer',
+            minimum: 1,
+            description: '1-based element ID from the latest get_state UI Automation element list',
+          },
+          button: {
+            type: 'string',
+            enum: ['left', 'right'],
+            description: 'Mouse button (default: "left")',
+          },
+          double: {
+            type: 'boolean',
+            description: 'Whether to double-click (default: false)',
+          },
+        },
+        required: ['id'],
       },
     },
   },
@@ -260,11 +290,37 @@ export function classifyActionSensitivity(params: {
   contextUrl?: string;
   contextTitle?: string;
   contextDomSnippet?: string;
+  /** Resolved real UI Automation element metadata (name, role, isPassword). */
+  element?: Pick<UiElementInfo, 'name' | 'role' | 'isPassword'> | null;
 }): SensitivityCheckResult {
-  const { action, args, contextUrl, contextTitle } = params;
+  const { action, args, contextUrl, contextTitle, element } = params;
 
   if (action === 'get_state' || action === 'scroll' || action === 'computer_use_done') {
     return { sensitive: false };
+  }
+
+  // Always check real UI Automation element metadata first (never rely solely on model target_label)
+  if (element) {
+    const elName = (element.name ?? '').trim();
+    const elRole = (element.role ?? '').trim();
+    const elDescriptor = elRole && elName ? `${elRole} "${elName}"` : elName || elRole;
+
+    if (element.isPassword || /password/i.test(elRole)) {
+      return {
+        sensitive: true,
+        reason: `Sensitive password UI element detected (${elDescriptor.slice(0, 80)})`,
+      };
+    }
+
+    if (
+      (elName && SENSITIVE_ACTION_PATTERN.test(elName)) ||
+      (elDescriptor && SENSITIVE_ACTION_PATTERN.test(elDescriptor))
+    ) {
+      return {
+        sensitive: true,
+        reason: `Sensitive UI element detected (${elDescriptor.slice(0, 80)})`,
+      };
+    }
   }
 
   const label = typeof args.target_label === 'string' ? args.target_label : '';
@@ -287,7 +343,14 @@ export function classifyActionSensitivity(params: {
   }
 
   if (contextUrl && SENSITIVE_URL_PATTERN.test(contextUrl)) {
-    if (action === 'click' || action === 'click_dom_element' || action === 'type_text' || action === 'fill_dom_element' || action === 'press_key') {
+    if (
+      action === 'click' ||
+      action === 'click_element' ||
+      action === 'click_dom_element' ||
+      action === 'type_text' ||
+      action === 'fill_dom_element' ||
+      action === 'press_key'
+    ) {
       return {
         sensitive: true,
         reason: `Action on sensitive login/checkout page (${contextUrl.slice(0, 90)})`,
@@ -296,7 +359,13 @@ export function classifyActionSensitivity(params: {
   }
 
   if (contextTitle && SENSITIVE_ACTION_PATTERN.test(contextTitle)) {
-    if (action === 'click' || action === 'click_dom_element' || action === 'type_text' || action === 'fill_dom_element') {
+    if (
+      action === 'click' ||
+      action === 'click_element' ||
+      action === 'click_dom_element' ||
+      action === 'type_text' ||
+      action === 'fill_dom_element'
+    ) {
       return {
         sensitive: true,
         reason: `Action inside sensitive screen ("${contextTitle.slice(0, 80)}")`,
@@ -321,7 +390,7 @@ export function classifyActionSensitivity(params: {
 
   // Heuristic for password/secret-like input when typing into unlabeled sensitive fields
   if ((action === 'type_text' || action === 'fill_dom_element') && (text || value)) {
-    const fieldHint = `${label} ${selector}`;
+    const fieldHint = `${label} ${selector} ${element?.name ?? ''} ${element?.role ?? ''}`;
     if (/\b(pass|pwd|secret|token|pin|cvv|card)\b/i.test(fieldHint)) {
       return {
         sensitive: true,
@@ -335,7 +404,8 @@ export function classifyActionSensitivity(params: {
 
 export function formatActionTarget(
   action: ComputerUseActionName,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  element?: Pick<UiElementInfo, 'name' | 'role'> | null
 ): string {
   switch (action) {
     case 'get_state':
@@ -344,10 +414,25 @@ export function formatActionTarget(
       const x = clampNormalized(Number(args.x ?? 0));
       const y = clampNormalized(Number(args.y ?? 0));
       const btn = args.button === 'right' ? 'Right-click' : args.double ? 'Double-click' : 'Click';
-      const label = typeof args.target_label === 'string' && args.target_label.trim()
-        ? `${args.target_label.trim()} `
-        : '';
-      return `${btn} ${label}at (${x}, ${y})`;
+      const resolvedLabel =
+        element && (element.name || element.role)
+          ? `${element.role ? `${element.role} ` : ''}${element.name ? `"${element.name}"` : ''}`.trim()
+          : '';
+      const label =
+        resolvedLabel ||
+        (typeof args.target_label === 'string' && args.target_label.trim()
+          ? args.target_label.trim()
+          : '');
+      return `${btn} ${label ? `${label} ` : ''}at (${x}, ${y})`;
+    }
+    case 'click_element': {
+      const id = Number(args.id ?? 0);
+      const btn = args.button === 'right' ? 'Right-click' : args.double ? 'Double-click' : 'Click';
+      const desc =
+        element && (element.name || element.role)
+          ? ` (${[element.role, element.name ? `"${element.name}"` : ''].filter(Boolean).join(' ')})`
+          : '';
+      return `${btn} element #${id}${desc}`;
     }
     case 'type_text': {
       const raw = String(args.text ?? '');
