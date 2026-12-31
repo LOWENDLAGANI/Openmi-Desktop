@@ -15,6 +15,7 @@ import {
   FolderOpen,
   Info,
   Loader2,
+  MousePointerClick,
   PauseCircle,
   Terminal,
   Wrench,
@@ -200,6 +201,7 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
     file_delete: <FileX2 className="w-3.5 h-3.5 text-[var(--status-danger-text)] shrink-0" />,
     command: <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
     mcp_tool: <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
+    computer_use: <MousePointerClick className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />,
   };
 
   const timeoutSec = item.timeoutMs && item.timeoutMs > 0 ? Math.round(item.timeoutMs / 1000) : null;

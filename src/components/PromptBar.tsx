@@ -5,6 +5,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  MousePointerClick,
+  OctagonX,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -16,6 +18,9 @@ import {
   normalizeReasoningEffort,
   type ByokProviderId,
   type CloudModel,
+  type ComputerUseApprovalMode,
+  type ComputerUseConfig,
+  type ComputerUseStatus,
   type OpenmiConfig,
   type PermissionMode,
   type ReasoningEffort,
@@ -30,6 +35,7 @@ interface PromptBarProps {
   workspace: WorkspaceInfo | null;
   config: OpenmiConfig | null;
   cloudModels: CloudModel[];
+  computerUseStatus?: ComputerUseStatus | null;
   onSend: (prompt: string) => void;
   onCancel: () => void;
   onSelectModel: (
@@ -39,7 +45,31 @@ interface PromptBarProps {
     reasoningEffort?: ReasoningEffort
   ) => void;
   onChangePermissionMode: (mode: PermissionMode) => void;
+  onUpdateComputerUseConfig?: (patch: Partial<ComputerUseConfig>) => void;
+  onEmergencyStopComputerUse?: () => void;
 }
+
+const COMPUTER_USE_MODES: Array<{
+  id: ComputerUseApprovalMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'auto',
+    label: 'Auto (AI Cursor)',
+    description: 'Glide AI cursor & act autonomously; pause on Submit/Pay/passwords',
+  },
+  {
+    id: 'suggest',
+    label: 'Suggest',
+    description: 'Highlight target on screen and wait for approval before every action',
+  },
+  {
+    id: 'full-auto',
+    label: 'Full-Auto',
+    description: 'Run without approval pauses (global kill-switch stays active)',
+  },
+];
 
 const MODES: Array<{
   id: PermissionMode;
@@ -74,13 +104,16 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   workspace,
   config,
   cloudModels,
+  computerUseStatus,
   onSend,
   onCancel,
   onSelectModel,
   onChangePermissionMode,
+  onUpdateComputerUseConfig,
+  onEmergencyStopComputerUse,
 }) => {
   const [value, setValue] = useState('');
-  const [openMenu, setOpenMenu] = useState<'model' | 'mode' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'model' | 'mode' | 'computer-use' | null>(null);
   const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -422,10 +455,123 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 )}
               </AnimatePresence>
             </div>
+
+            {/* Computer-Use Popover Trigger */}
+            {onUpdateComputerUseConfig && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenMenu((m) => (m === 'computer-use' ? null : 'computer-use'))
+                  }
+                  title="Computer-Use Harness (AI cursor + browser/OS automation)"
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                    computerUseStatus?.running
+                      ? 'bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                      : computerUseStatus?.enabled === false
+                        ? 'text-[var(--text-faint)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                  }`}
+                >
+                  <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {computerUseStatus?.enabled === false
+                      ? 'CU Off'
+                      : `CU · ${computerUseStatus?.approvalMode ?? config?.computerUse?.approvalMode ?? 'auto'}`}
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                </button>
+
+                <AnimatePresence>
+                  {openMenu === 'computer-use' && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                      transition={SPRING_SNAPPY}
+                      style={{ boxShadow: 'var(--shadow-popover)' }}
+                      className="absolute bottom-9 left-0 z-40 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between px-2 py-1">
+                        <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                          Computer-Use Harness
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateComputerUseConfig({
+                              enabled: !(computerUseStatus?.enabled ?? config?.computerUse?.enabled ?? true),
+                            })
+                          }
+                          className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium border transition-colors ${
+                            (computerUseStatus?.enabled ?? config?.computerUse?.enabled ?? true)
+                              ? 'bg-[var(--accent-primary)]/15 border-[var(--accent-primary)]/40 text-[var(--accent-primary)]'
+                              : 'bg-[var(--bg-app)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {(computerUseStatus?.enabled ?? config?.computerUse?.enabled ?? true)
+                            ? 'Enabled'
+                            : 'Disabled'}
+                        </button>
+                      </div>
+
+                      {COMPUTER_USE_MODES.map((m) => {
+                        const activeCuMode =
+                          computerUseStatus?.approvalMode ?? config?.computerUse?.approvalMode ?? 'auto';
+                        const selected = activeCuMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdateComputerUseConfig({ approvalMode: m.id, enabled: true });
+                              setOpenMenu(null);
+                            }}
+                            className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                              selected
+                                ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium">{m.label}</span>
+                                {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </div>
+                              <p className="text-[11px] text-[var(--text-muted)] leading-snug mt-0.5">
+                                {m.description}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+
+                      <div className="px-2.5 pt-1.5 pb-1 border-t border-[var(--border-subtle)] text-[10.5px] text-[var(--text-muted)] flex items-center justify-between gap-2">
+                        <span>Kill-switch</span>
+                        <span className="font-mono-code text-[var(--text-secondary)]">
+                          {computerUseStatus?.killSwitchAccelerator ?? 'Ctrl+Shift+Esc'} · 2×Esc
+                        </span>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
           </div>
 
-          {/* Right: Circular Monochrome Send / Stop Button */}
+          {/* Right: Emergency Stop (when Computer-Use active) + Circular Send / Stop Button */}
           <div className="flex items-center gap-2 shrink-0">
+            {computerUseStatus?.running && onEmergencyStopComputerUse && (
+              <button
+                type="button"
+                onClick={onEmergencyStopComputerUse}
+                title={`Emergency Stop Computer-Use (${computerUseStatus.killSwitchAccelerator} or double-tap Esc)`}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-xs font-semibold bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] border border-[var(--status-danger-border)] hover:opacity-90 transition-opacity"
+              >
+                <OctagonX className="w-3.5 h-3.5 shrink-0" />
+                <span>Kill Switch</span>
+              </button>
+            )}
             <AnimatePresence mode="wait" initial={false}>
               {isRunning && !isPaused ? (
                 <motion.button

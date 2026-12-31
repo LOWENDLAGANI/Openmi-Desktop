@@ -1,3 +1,9 @@
+import type {
+  ComputerUseActionEvent,
+  ComputerUseConfig,
+  ComputerUseStatus,
+} from '../computer-use/types';
+
 export type PermissionMode = 'read-only' | 'ask' | 'trusted';
 
 export type ActionItemType =
@@ -7,7 +13,8 @@ export type ActionItemType =
   | 'file_edit'
   | 'file_delete'
   | 'command'
-  | 'mcp_tool';
+  | 'mcp_tool'
+  | 'computer_use';
 
 export interface WorkspaceInfo {
   path: string;
@@ -38,11 +45,13 @@ export interface ApprovalRequestEvent {
   type: 'approval/request';
   sessionId: string;
   requestId: string;
-  action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool';
+  action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool' | 'computer_use';
   target: string;
   reason: string;
   diff?: string;
 }
+
+export type { ComputerUseActionEvent, ComputerUseConfig, ComputerUseStatus };
 
 export type TurnStopReason =
   | 'completed'
@@ -280,6 +289,7 @@ export interface OpenmiConfig {
   providers: Record<ByokProviderId, ByokProviderConfig>;
   mcpServers: McpServerConfig[];
   remote: RemoteControlConfig;
+  computerUse?: ComputerUseConfig;
   configPath: string;
 }
 

@@ -272,7 +272,11 @@ export default function App() {
                             void openmi.selectSession(openmi.pendingApproval!.sessionId)
                           }
                           onRespond={(d) => void openmi.respondApproval(d)}
-                          onApproveAndTrust={() => void openmi.approveAndTrust()}
+                          onApproveAndTrust={
+                            openmi.pendingApproval.action === 'computer_use'
+                              ? undefined
+                              : () => void openmi.approveAndTrust()
+                          }
                         />
                       )}
                     </AnimatePresence>
@@ -286,12 +290,17 @@ export default function App() {
                       workspace={openmi.workspace}
                       config={openmi.config}
                       cloudModels={openmi.cloudModels}
+                      computerUseStatus={openmi.computerUseStatus}
                       onSend={(p) => void openmi.sendPrompt(p)}
                       onCancel={() => void openmi.cancelRun()}
                       onSelectModel={(src, model, prov, effort) =>
                         void openmi.selectModel(src, model, prov, effort)
                       }
                       onChangePermissionMode={(m) => void openmi.changePermissionMode(m)}
+                      onUpdateComputerUseConfig={(patch) =>
+                        void openmi.updateComputerUseConfig(patch)
+                      }
+                      onEmergencyStopComputerUse={() => void openmi.emergencyStopComputerUse()}
                     />
                   </main>
 

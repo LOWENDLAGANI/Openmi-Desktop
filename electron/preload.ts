@@ -8,6 +8,9 @@ import type {
   CloudCredits,
   CloudModelsResponse,
   CloudProviderInfo,
+  ComputerUseActionEvent,
+  ComputerUseConfig,
+  ComputerUseStatus,
   OpenmiConfig,
   PermissionMode,
   ReasoningEffort,
@@ -116,12 +119,19 @@ export interface OpenmiBridge {
   updaterCheck: () => Promise<UpdaterState>;
   updaterInstall: () => Promise<UpdaterState>;
 
+  // Computer-Use Harness
+  computerUseGetStatus: () => Promise<ComputerUseStatus>;
+  computerUseUpdateConfig: (patch: Partial<ComputerUseConfig>) => Promise<ComputerUseStatus>;
+  computerUseEmergencyStop: () => Promise<ComputerUseStatus>;
+
   // Streaming Events
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void;
   onCloudAuthUpdated: (listener: (event: CloudAuthUpdateEvent) => void) => () => void;
   onRemoteStatusChanged: (listener: (status: RemoteStatus) => void) => () => void;
   onRemoteStateChanged: (listener: () => void) => () => void;
   onUpdaterStateChanged: (listener: (state: UpdaterState) => void) => () => void;
+  onComputerUseAction: (listener: (event: ComputerUseActionEvent) => void) => () => void;
+  onComputerUseStatusChanged: (listener: (status: ComputerUseStatus) => void) => () => void;
 }
 
 const api: OpenmiBridge = {
@@ -188,6 +198,10 @@ const api: OpenmiBridge = {
   updaterCheck: () => ipcRenderer.invoke('updater/check'),
   updaterInstall: () => ipcRenderer.invoke('updater/install'),
 
+  computerUseGetStatus: () => ipcRenderer.invoke('computerUse/getStatus'),
+  computerUseUpdateConfig: (patch) => ipcRenderer.invoke('computerUse/updateConfig', patch),
+  computerUseEmergencyStop: () => ipcRenderer.invoke('computerUse/emergencyStop'),
+
   onAgentEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: AgentEvent) => listener(payload);
     ipcRenderer.on('openmi:event', wrapped);
@@ -226,6 +240,24 @@ const api: OpenmiBridge = {
     ipcRenderer.on('openmi:updater-state', wrapped);
     return () => {
       ipcRenderer.removeListener('openmi:updater-state', wrapped);
+    };
+  },
+
+  onComputerUseAction: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: ComputerUseActionEvent) =>
+      listener(payload);
+    ipcRenderer.on('openmi:computer-use-action', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:computer-use-action', wrapped);
+    };
+  },
+
+  onComputerUseStatusChanged: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: ComputerUseStatus) =>
+      listener(payload);
+    ipcRenderer.on('openmi:computer-use-status', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:computer-use-status', wrapped);
     };
   },
 };

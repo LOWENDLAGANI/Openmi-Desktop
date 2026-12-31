@@ -8,6 +8,9 @@ import type {
   CloudCredits,
   CloudModel,
   CloudProviderInfo,
+  ComputerUseActionEvent,
+  ComputerUseConfig,
+  ComputerUseStatus,
   FeedItem,
   FeedTurn,
   OpenmiConfig,
@@ -209,6 +212,8 @@ export function useOpenmi() {
   const [appVersion, setAppVersion] = useState('1.7.4');
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
   const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null);
+  const [computerUseStatus, setComputerUseStatus] = useState<ComputerUseStatus | null>(null);
+  const [computerUseActions, setComputerUseActions] = useState<ComputerUseActionEvent[]>([]);
 
   const activeSessionRef = useRef<string | null>(null);
   activeSessionRef.current = activeSessionId;
@@ -294,7 +299,7 @@ export function useOpenmi() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [cfg, ws, sessList, ver, remStatus, updState, liveTurn, liveApprovals] =
+      const [cfg, ws, sessList, ver, remStatus, updState, liveTurn, liveApprovals, cuStatus] =
         await Promise.all([
           window.openmi.getConfig(),
           window.openmi.getWorkspace(),
@@ -304,6 +309,7 @@ export function useOpenmi() {
           window.openmi.updaterGetState().catch(() => null),
           window.openmi.getActiveTurn().catch(() => null),
           window.openmi.getPendingApprovals().catch(() => []),
+          window.openmi.computerUseGetStatus().catch(() => null),
         ]);
       if (!mounted) return;
       setConfig(cfg);
@@ -314,6 +320,7 @@ export function useOpenmi() {
       if (updState) setUpdaterState(updState);
       if (liveTurn) setActiveTurn(liveTurn);
       if (liveApprovals.length > 0) setPendingApprovals(liveApprovals);
+      if (cuStatus) setComputerUseStatus(cuStatus);
 
       window.openmi
         .cloudCheckVersion()
@@ -400,6 +407,30 @@ export function useOpenmi() {
       setUpdaterState(nextUpdater);
     });
 
+    const unsubscribeComputerUseStatus = window.openmi.onComputerUseStatusChanged((nextCu) => {
+      setComputerUseStatus(nextCu);
+    });
+
+    const unsubscribeComputerUseAction = window.openmi.onComputerUseAction((actionEv) => {
+      setComputerUseActions((prev) => [...prev.slice(-99), actionEv]);
+      if (actionEv.action === 'emergency_stop') {
+        showToast('Emergency Stop triggered — Computer-Use halted');
+      }
+    });
+
+    let lastEscMs = 0;
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const now = Date.now();
+      if (now - lastEscMs <= 400) {
+        lastEscMs = 0;
+        void window.openmi.computerUseEmergencyStop().then(setComputerUseStatus).catch(() => {});
+      } else {
+        lastEscMs = now;
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+
     return () => {
       mounted = false;
       unsubscribe();
@@ -407,6 +438,9 @@ export function useOpenmi() {
       unsubscribeRemoteStatus();
       unsubscribeRemoteState();
       unsubscribeUpdater();
+      unsubscribeComputerUseStatus();
+      unsubscribeComputerUseAction();
+      window.removeEventListener('keydown', onGlobalKeyDown);
     };
   }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
 
@@ -713,6 +747,35 @@ export function useOpenmi() {
     }
   }, [showToast]);
 
+  const updateComputerUseConfig = useCallback(
+    async (patch: Partial<ComputerUseConfig>) => {
+      try {
+        const next = await window.openmi.computerUseUpdateConfig(patch);
+        setComputerUseStatus(next);
+        const cfg = await window.openmi.getConfig();
+        setConfig(cfg);
+        if (patch.approvalMode) {
+          showToast(`Computer-Use mode: ${patch.approvalMode}`);
+        } else if (patch.enabled !== undefined) {
+          showToast(patch.enabled ? 'Computer-Use enabled' : 'Computer-Use disabled');
+        }
+      } catch (err) {
+        showToast(formatDesktopUiError(err, 'Failed to update Computer-Use settings'));
+      }
+    },
+    [showToast]
+  );
+
+  const emergencyStopComputerUse = useCallback(async () => {
+    try {
+      const next = await window.openmi.computerUseEmergencyStop();
+      setComputerUseStatus(next);
+      showToast('Emergency Stop triggered — Computer-Use halted');
+    } catch (err) {
+      showToast(formatDesktopUiError(err, 'Emergency stop failed'));
+    }
+  }, [showToast]);
+
   return {
     workspace,
     config,
@@ -737,6 +800,8 @@ export function useOpenmi() {
     remoteStatus,
     setRemoteStatus,
     updaterState,
+    computerUseStatus,
+    computerUseActions,
     pickWorkspace,
     openWorkspace,
     changePermissionMode,
@@ -754,6 +819,8 @@ export function useOpenmi() {
     refreshCloudData,
     checkForUpdates,
     installUpdate,
+    updateComputerUseConfig,
+    emergencyStopComputerUse,
     showToast,
   };
 }

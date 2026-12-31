@@ -7,6 +7,7 @@ import { McpManager } from './agent/mcp';
 import type {
   AgentEvent,
   ByokProviderId,
+  ComputerUseConfig,
   OpenmiConfig,
   PermissionMode,
   ReasoningEffort,
@@ -361,6 +362,13 @@ function registerIpcHandlers(): void {
     desktopUpdater.checkForUpdates({ silent: false })
   );
   ipcMain.handle('updater/install', () => desktopUpdater.downloadAndInstall());
+
+  // --- Computer-Use Harness & Global Kill-Switch ---
+  ipcMain.handle('computerUse/getStatus', () => agentEngine.getComputerUseStatus());
+  ipcMain.handle('computerUse/updateConfig', (_e, patch: Partial<ComputerUseConfig>) =>
+    agentEngine.updateComputerUseConfig(patch)
+  );
+  ipcMain.handle('computerUse/emergencyStop', () => agentEngine.emergencyStopComputerUse());
 }
 
 // Handle Windows/Linux deep-link callbacks & "Open with Openmi" launches when app is already open
@@ -403,8 +411,21 @@ app.whenReady().then(() => {
     sessionStore,
     checkpoints,
     mcpManager,
-    broadcastAgentEvent
+    broadcastAgentEvent,
+    {
+      onActionEvent: (event) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('openmi:computer-use-action', event);
+        }
+      },
+      onStatusChanged: (status) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('openmi:computer-use-status', status);
+        }
+      },
+    }
   );
+  agentEngine.registerComputerUseKillSwitch();
 
   remoteServer = new RemoteControlServer({
     userDataDir,
@@ -468,6 +489,8 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  agentEngine?.unregisterComputerUseKillSwitch();
+  void agentEngine?.emergencyStopComputerUse();
   sessionStore?.flushAll();
   remoteServer?.shutdown();
   mcpManager?.shutdown();

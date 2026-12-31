@@ -29,7 +29,7 @@ for (const entry of testFiles) {
     platform: 'node',
     target: 'node22',
     format: 'cjs',
-    external: ['electron'],
+    external: ['electron', 'playwright-core'],
     sourcemap: true,
   });
   builtFiles.push(outFile);

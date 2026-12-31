@@ -53,6 +53,11 @@ export const ApprovalBar: React.FC<ApprovalBarProps> = ({
               <div className="text-xs text-[var(--text-secondary)] font-mono-code truncate mt-0.5">
                 {request.target}
               </div>
+              {request.action === 'computer_use' && request.reason && (
+                <div className="text-[11px] text-[var(--status-warning-text)] truncate mt-0.5">
+                  {request.reason}
+                </div>
+              )}
             </div>
           </div>
 

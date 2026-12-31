@@ -33,11 +33,21 @@ import { McpManager } from './mcp';
 import { PathGuard } from './pathGuard';
 import {
   capOutput,
+  COMPUTER_USE_TOOL_NAME,
   executeTool,
   mapToolToActionType,
   parseRequestedCommandTimeoutMs,
   TASK_COMPLETE_TOOL_NAME,
 } from './tools';
+import {
+  ComputerUseHarness,
+  DEFAULT_COMPUTER_USE_CONFIG,
+  GlobalKillSwitch,
+  type ComputerUseActionEvent,
+  type ComputerUseConfig,
+  type ComputerUseDriverKind,
+  type ComputerUseStatus,
+} from '../computer-use';
 
 const MAX_CONTINUATIONS = 12;
 const MAX_EMPTY_RETRIES = 5;
@@ -74,6 +84,12 @@ export class OpenmiAgentEngine {
     string,
     { request: ApprovalRequestEvent; resolve: (decision: 'approve' | 'reject') => void }
   >();
+  private readonly computerUseHarness = new ComputerUseHarness();
+  private readonly killSwitch = new GlobalKillSwitch();
+  private computerUseRunning = false;
+  private computerUseDriver: ComputerUseDriverKind | null = null;
+  private computerUseModel: string | null = null;
+  private computerUseLastError: string | undefined;
 
   constructor(
     private readonly configStore: ConfigStore,
@@ -81,8 +97,84 @@ export class OpenmiAgentEngine {
     private readonly sessionStore: SessionStore,
     private readonly checkpoints: CheckpointManager,
     private readonly mcpManager: McpManager,
-    private readonly emitEvent: (event: AgentEvent) => void
+    private readonly emitEvent: (event: AgentEvent) => void,
+    private readonly computerUseCallbacks?: {
+      onActionEvent?: (event: ComputerUseActionEvent) => void;
+      onStatusChanged?: (status: ComputerUseStatus) => void;
+    }
   ) {}
+
+  registerComputerUseKillSwitch(): ComputerUseStatus {
+    const cfg = this.getComputerUseConfig();
+    this.killSwitch.register(cfg.killSwitchAccelerator, () => {
+      void this.emergencyStopComputerUse();
+    });
+    const status = this.getComputerUseStatus();
+    this.computerUseCallbacks?.onStatusChanged?.(status);
+    return status;
+  }
+
+  unregisterComputerUseKillSwitch(): void {
+    this.killSwitch.unregister();
+  }
+
+  getComputerUseConfig(): ComputerUseConfig {
+    const cfg = this.configStore.load();
+    return { ...DEFAULT_COMPUTER_USE_CONFIG, ...(cfg.computerUse ?? {}) };
+  }
+
+  getComputerUseStatus(): ComputerUseStatus {
+    const cfg = this.getComputerUseConfig();
+    const ks = this.killSwitch.getStatus();
+    return {
+      enabled: cfg.enabled,
+      running: this.computerUseRunning,
+      approvalMode: cfg.approvalMode,
+      activeDriver: this.computerUseDriver,
+      activeModel: this.computerUseModel,
+      killSwitchAccelerator: ks.accelerator,
+      killSwitchRegistered: ks.registered,
+      ...(this.computerUseLastError ? { lastError: this.computerUseLastError } : {}),
+    };
+  }
+
+  updateComputerUseConfig(patch: Partial<ComputerUseConfig>): ComputerUseStatus {
+    const cfg = this.configStore.load();
+    const prev = { ...DEFAULT_COMPUTER_USE_CONFIG, ...(cfg.computerUse ?? {}) };
+    const next: ComputerUseConfig = { ...prev, ...patch };
+    cfg.computerUse = next;
+    this.configStore.save(cfg);
+
+    if (patch.killSwitchAccelerator && patch.killSwitchAccelerator !== prev.killSwitchAccelerator) {
+      this.killSwitch.register(next.killSwitchAccelerator, () => {
+        void this.emergencyStopComputerUse();
+      });
+    }
+
+    const status = this.getComputerUseStatus();
+    this.computerUseCallbacks?.onStatusChanged?.(status);
+    return status;
+  }
+
+  async emergencyStopComputerUse(): Promise<ComputerUseStatus> {
+    await this.computerUseHarness.emergencyStop();
+    if (this.activeTurn && !this.activeTurn.finished) {
+      this.cancelTurn(this.activeTurn.sessionId);
+    }
+    this.computerUseRunning = false;
+    this.computerUseDriver = null;
+    this.computerUseModel = null;
+    this.computerUseCallbacks?.onActionEvent?.({
+      id: `cu_stop_${Date.now()}`,
+      action: 'emergency_stop',
+      target: 'Global Emergency Stop triggered — loop aborted and inputs released',
+      status: 'aborted',
+      timestamp: new Date().toISOString(),
+    });
+    const status = this.getComputerUseStatus();
+    this.computerUseCallbacks?.onStatusChanged?.(status);
+    return status;
+  }
 
   private emit(event: AgentEvent): void {
     this.sessionStore.appendEvent(event.sessionId, event);
@@ -930,7 +1022,7 @@ export class OpenmiAgentEngine {
           });
 
           const requestApproval = (req: {
-            action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool';
+            action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool' | 'computer_use';
             target: string;
             reason: string;
             diff?: string;
@@ -964,7 +1056,110 @@ export class OpenmiAgentEngine {
             };
           } else {
             try {
-              if (this.mcpManager.isMcpTool(tc.name)) {
+              if (tc.name === COMPUTER_USE_TOOL_NAME) {
+                const cuCfg = this.getComputerUseConfig();
+                if (!cuCfg.enabled) {
+                  toolRes = {
+                    ok: false,
+                    rejected: true,
+                    output:
+                      'Computer-Use is currently disabled. Ask the user to enable Computer-Use in the Prompt Bar.',
+                    summary: 'Computer-Use disabled',
+                  };
+                } else {
+                  const goal = String(tc.arguments.goal ?? '').trim();
+                  if (!goal) {
+                    toolRes = {
+                      ok: false,
+                      output: 'Error: computer_use requires a non-empty "goal" string.',
+                      summary: 'Missing goal',
+                    };
+                  } else {
+                    const requestedDriver =
+                      tc.arguments.driver === 'browser' || tc.arguments.driver === 'os'
+                        ? tc.arguments.driver
+                        : typeof tc.arguments.url === 'string' && tc.arguments.url.trim()
+                          ? 'browser'
+                          : 'os';
+                    const initialUrl =
+                      typeof tc.arguments.url === 'string' && tc.arguments.url.trim()
+                        ? tc.arguments.url.trim()
+                        : undefined;
+                    const preferStructuredDom =
+                      typeof tc.arguments.prefer_structured_dom === 'boolean'
+                        ? tc.arguments.prefer_structured_dom
+                        : requestedDriver === 'browser';
+
+                    this.computerUseRunning = true;
+                    this.computerUseDriver = requestedDriver;
+                    this.computerUseLastError = undefined;
+                    this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
+
+                    try {
+                      const cuRes = await this.computerUseHarness.run({
+                        goal,
+                        driverKind: requestedDriver,
+                        initialUrl,
+                        preferStructuredDom,
+                        config: cuCfg,
+                        signal: turn.abortController.signal,
+                        cloudClient: this.cloudClient,
+                        source,
+                        provider: source === 'byok' ? cfg.providers[providerId] : undefined,
+                        onActionEvent: (ev) => {
+                          if (ev.model) this.computerUseModel = ev.model;
+                          if (ev.driver) this.computerUseDriver = ev.driver;
+                          this.computerUseCallbacks?.onActionEvent?.(ev);
+                          this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
+                          const coordSuffix = ev.coords ? ` (${ev.coords.x}, ${ev.coords.y})` : '';
+                          this.emitForTurn(turn, {
+                            type: 'item/delta',
+                            sessionId: turn.sessionId,
+                            turnId: turn.turnId,
+                            itemId,
+                            chunk: `[${ev.status}] ${ev.action}: ${ev.target}${coordSuffix}\n`,
+                          });
+                        },
+                        onStatus: (msg) => {
+                          this.emitForTurn(turn, {
+                            type: 'turn/status',
+                            sessionId: turn.sessionId,
+                            turnId: turn.turnId,
+                            message: msg,
+                          });
+                        },
+                        requestApproval: async (req) => {
+                          return requestApproval({
+                            action: 'computer_use',
+                            target: req.target,
+                            reason: req.reason,
+                          });
+                        },
+                      });
+
+                      if (!cuRes.ok && cuRes.status === 'error') {
+                        this.computerUseLastError = cuRes.summary;
+                      }
+
+                      toolRes = {
+                        ok: cuRes.ok || cuRes.status === 'needs_input',
+                        output: [
+                          `Computer-Use status: ${cuRes.status}`,
+                          `Driver: ${cuRes.driver} | Model: ${cuRes.model}`,
+                          `Steps: ${cuRes.steps} | Actions executed: ${cuRes.actionsExecuted}`,
+                          `Summary: ${cuRes.summary}`,
+                        ].join('\n'),
+                        summary: `${cuRes.status} (${cuRes.actionsExecuted} actions via ${cuRes.model})`,
+                      };
+                    } finally {
+                      this.computerUseRunning = false;
+                      this.computerUseDriver = null;
+                      this.computerUseModel = null;
+                      this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
+                    }
+                  }
+                }
+              } else if (this.mcpManager.isMcpTool(tc.name)) {
                 if (guard.permissionMode === 'read-only') {
                   toolRes = {
                     ok: false,

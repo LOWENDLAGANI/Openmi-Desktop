@@ -12,9 +12,25 @@ import {
 } from '../errorMessages';
 import { AGENT_TOOLS, type ToolDefinition } from './tools';
 
+export type LlmContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'auto' } };
+
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  tool_call_id?: string;
+  name?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+}
+
+export interface MultimodalLlmMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | LlmContentPart[];
   tool_call_id?: string;
   name?: string;
   tool_calls?: Array<{
@@ -318,9 +334,11 @@ export async function streamLlmStep(options: {
   model: string;
   provider?: ByokProviderConfig;
   cloudClient: OpenmiCloudClient;
-  messages: LlmMessage[];
+  messages: Array<LlmMessage | MultimodalLlmMessage>;
   reasoningEffort?: ReasoningEffort;
   extraTools?: ToolDefinition[];
+  toolsOverride?: ToolDefinition[];
+  parallelToolCalls?: boolean;
   includeTools?: boolean;
   callbacks: StreamCallbacks;
   cloudBaseUrl?: string;
@@ -330,7 +348,9 @@ export async function streamLlmStep(options: {
   maxTransientRetries?: number;
 }): Promise<StreamTurnResult> {
   const allTools: ToolDefinition[] =
-    options.includeTools === false ? [] : [...AGENT_TOOLS, ...(options.extraTools ?? [])];
+    options.includeTools === false
+      ? []
+      : options.toolsOverride ?? [...AGENT_TOOLS, ...(options.extraTools ?? [])];
   const reasoningEffort = normalizeReasoningEffort(options.reasoningEffort);
   const idleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const headersTimeoutMs = options.fetchHeadersTimeoutMs ?? DEFAULT_FETCH_HEADERS_TIMEOUT_MS;
@@ -347,6 +367,7 @@ export async function streamLlmStep(options: {
       {
         baseUrl: options.cloudBaseUrl ?? OPENMI_SUPABASE_URL,
         reasoningEffort,
+        parallelToolCalls: options.parallelToolCalls,
         idleTimeoutMs,
         headersTimeoutMs,
         retryDelayUnitMs,
@@ -367,7 +388,16 @@ export async function streamLlmStep(options: {
   }
 
   if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
-    return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks, {
+    const textOnlyMessages: LlmMessage[] = options.messages.map((m) => ({
+      ...m,
+      content:
+        typeof m.content === 'string'
+          ? m.content
+          : m.content
+              .map((part) => (part.type === 'text' ? part.text : '[Screenshot attached]'))
+              .join('\n'),
+    }));
+    return streamAnthropic(provider, options.model, textOnlyMessages, allTools, options.callbacks, {
       reasoningEffort,
       idleTimeoutMs,
       headersTimeoutMs,
@@ -377,6 +407,7 @@ export async function streamLlmStep(options: {
   }
   return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks, {
     reasoningEffort,
+    parallelToolCalls: options.parallelToolCalls,
     idleTimeoutMs,
     headersTimeoutMs,
     retryDelayUnitMs,
@@ -392,12 +423,13 @@ export async function streamLlmStep(options: {
 async function streamOpenmiCloud(
   cloudClient: OpenmiCloudClient,
   model: string,
-  messages: LlmMessage[],
+  messages: Array<LlmMessage | MultimodalLlmMessage>,
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
   opts: {
     baseUrl: string;
     reasoningEffort: ReasoningEffort;
+    parallelToolCalls?: boolean;
     idleTimeoutMs: number;
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
@@ -464,6 +496,7 @@ async function streamOpenmiCloud(
           body: JSON.stringify({
             model,
             ...(opts.reasoningEffort !== 'auto' ? { reasoning_effort: opts.reasoningEffort } : {}),
+            ...(opts.parallelToolCalls != null ? { parallel_tool_calls: opts.parallelToolCalls } : {}),
             messages,
             ...(tools.length > 0 ? { tools } : {}),
           }),
@@ -733,11 +766,12 @@ async function streamOpenmiCloud(
 async function streamOpenAiCompatible(
   provider: ByokProviderConfig,
   model: string,
-  messages: LlmMessage[],
+  messages: Array<LlmMessage | MultimodalLlmMessage>,
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
   opts: {
     reasoningEffort: ReasoningEffort;
+    parallelToolCalls?: boolean;
     idleTimeoutMs: number;
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
@@ -819,6 +853,7 @@ async function streamOpenAiCompatible(
           body: JSON.stringify({
             model,
             ...(opts.reasoningEffort !== 'auto' ? { reasoning_effort: opts.reasoningEffort } : {}),
+            ...(opts.parallelToolCalls != null ? { parallel_tool_calls: opts.parallelToolCalls } : {}),
             messages,
             ...(tools.length > 0 ? { tools } : {}),
             stream: true,

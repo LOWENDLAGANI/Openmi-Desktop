@@ -13,6 +13,7 @@ import {
   type PermissionMode,
 } from './agent/types';
 import { SecretBox, type SafeStorageLike } from './cryptoBox';
+import { DEFAULT_COMPUTER_USE_CONFIG } from './computer-use/types';
 
 export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
   openai: {
@@ -257,6 +258,32 @@ export class ConfigStore {
         if (typeof remoteSection.allow_mcp_control === 'boolean') {
           base.remote.allowMcpControl = remoteSection.allow_mcp_control;
         }
+
+        const cuSection = (parsed.computer_use ?? {}) as Record<string, unknown>;
+        const cu = base.computerUse ?? { ...DEFAULT_COMPUTER_USE_CONFIG };
+        if (typeof cuSection.enabled === 'boolean') {
+          cu.enabled = cuSection.enabled;
+        }
+        if (
+          cuSection.approval_mode === 'suggest' ||
+          cuSection.approval_mode === 'auto' ||
+          cuSection.approval_mode === 'full-auto'
+        ) {
+          cu.approvalMode = cuSection.approval_mode;
+        }
+        if (typeof cuSection.kill_switch_accelerator === 'string' && cuSection.kill_switch_accelerator.trim()) {
+          cu.killSwitchAccelerator = cuSection.kill_switch_accelerator.trim();
+        }
+        if (typeof cuSection.cdp_endpoint === 'string') {
+          cu.cdpEndpoint = cuSection.cdp_endpoint.trim();
+        }
+        if (typeof cuSection.verify_delay_ms === 'number' && cuSection.verify_delay_ms >= 100 && cuSection.verify_delay_ms <= 5000) {
+          cu.verifyDelayMs = Math.round(cuSection.verify_delay_ms);
+        }
+        if (typeof cuSection.max_steps === 'number' && cuSection.max_steps >= 1 && cuSection.max_steps <= 100) {
+          cu.maxSteps = Math.round(cuSection.max_steps);
+        }
+        base.computerUse = cu;
       } catch {
         // Fall back to default config with any decrypted keys still applied
         for (const id of PROVIDER_IDS) {
@@ -320,6 +347,7 @@ export class ConfigStore {
     }
 
     const remoteCfg = config.remote ?? this.createDefaultConfig().remote;
+    const cuCfg = { ...DEFAULT_COMPUTER_USE_CONFIG, ...(config.computerUse ?? {}) };
     const doc: Record<string, unknown> = {
       app: {
         setup_completed: Boolean(config.setupCompleted),
@@ -346,13 +374,21 @@ export class ConfigStore {
         allow_permission_elevation: Boolean(remoteCfg.allowPermissionElevation),
         allow_mcp_control: Boolean(remoteCfg.allowMcpControl),
       },
+      computer_use: {
+        enabled: Boolean(cuCfg.enabled),
+        approval_mode: cuCfg.approvalMode,
+        kill_switch_accelerator: cuCfg.killSwitchAccelerator,
+        cdp_endpoint: cuCfg.cdpEndpoint,
+        verify_delay_ms: cuCfg.verifyDelayMs,
+        max_steps: cuCfg.maxSteps,
+      },
     };
 
     const header =
       '# Openmi Desktop configuration (~/.openmi/config.toml)\n' +
       '# Local BYOK API keys are stored encrypted in app data, never in plaintext here.\n\n';
     fs.writeFileSync(this.configPath, header + stringifyToml(doc), { encoding: 'utf8', mode: 0o600 });
-    return { ...config, configPath: this.configPath };
+    return { ...config, computerUse: cuCfg, configPath: this.configPath };
   }
 
   addRecentWorkspace(workspacePath: string): OpenmiConfig {
@@ -392,6 +428,7 @@ export class ConfigStore {
         allowPermissionElevation: false,
         allowMcpControl: false,
       },
+      computerUse: { ...DEFAULT_COMPUTER_USE_CONFIG },
       configPath: this.configPath,
     };
   }

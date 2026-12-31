@@ -16,6 +16,9 @@ import type {
   CloudModel,
   CloudModelsResponse,
   CloudProviderInfo,
+  ComputerUseActionEvent,
+  ComputerUseConfig,
+  ComputerUseStatus,
   McpServerConfig,
   OpenmiConfig,
   PermissionMode,
@@ -28,6 +31,7 @@ import type {
   TurnStopReason,
   WorkspaceInfo,
 } from '../../electron/agent/types';
+import type { ComputerUseApprovalMode } from '../../electron/computer-use/types';
 import type { VersionGateResult } from '../../electron/cloud';
 import type { RemotePairingPayload, RemoteStatus } from '../../electron/remote/types';
 import type { GitHubReleaseInfo, UpdaterState, UpdaterStatus } from '../../electron/updater';
@@ -47,6 +51,10 @@ export type {
   CloudModel,
   CloudModelsResponse,
   CloudProviderInfo,
+  ComputerUseActionEvent,
+  ComputerUseApprovalMode,
+  ComputerUseConfig,
+  ComputerUseStatus,
   GitHubReleaseInfo,
   McpServerConfig,
   McpServerStatus,

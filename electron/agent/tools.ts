@@ -270,9 +270,41 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'computer_use',
+      description:
+        'Delegate a visual desktop or web-browser UI interaction task to the decoupled Openmi Computer-Use Harness (Capture -> Reason -> Approve -> Act -> Verify). Automatically routes between DeepSeek-V4.1-Flash-1214 (desktop/vision), claude-haiku-5-5 (fast browser), and gpt-6-luna (structured DOM), glides an animated AI cursor on screen, and pauses for user approval on sensitive actions.',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: {
+            type: 'string',
+            description: 'Clear description of the UI or browser task to perform and verify.',
+          },
+          driver: {
+            type: 'string',
+            enum: ['os', 'browser'],
+            description: 'Execution driver: "browser" for Playwright/CDP web automation or "os" for native desktop apps/canvas.',
+          },
+          url: {
+            type: 'string',
+            description: 'Optional initial URL to open when using the "browser" driver.',
+          },
+          prefer_structured_dom: {
+            type: 'boolean',
+            description: 'When true with driver="browser", prefer lightweight DOM tree inspection & form filling via gpt-6-luna / claude-haiku-5-5.',
+          },
+        },
+        required: ['goal'],
+      },
+    },
+  },
 ];
 
 export const TASK_COMPLETE_TOOL_NAME = 'task_complete';
+export const COMPUTER_USE_TOOL_NAME = 'computer_use';
 
 export interface ToolExecutionContext {
   sessionId: string;
@@ -291,7 +323,7 @@ export interface ToolExecutionContext {
   }) => void;
   onCheckpointSaved: (checkpointId: string, timestamp: string, summary: string, files: string[]) => void;
   requestApproval: (req: {
-    action: 'file_edit' | 'file_delete' | 'command';
+    action: 'file_edit' | 'file_delete' | 'command' | 'computer_use';
     target: string;
     reason: string;
     diff?: string;
@@ -314,6 +346,8 @@ export function mapToolToActionType(toolName: string): ActionItemType {
     case 'read_task_output':
     case 'stop_task':
       return 'command';
+    case COMPUTER_USE_TOOL_NAME:
+      return 'computer_use';
     default:
       return 'mcp_tool';
   }
