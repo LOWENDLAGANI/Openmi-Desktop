@@ -1102,11 +1102,23 @@ export class OpenmiAgentEngine {
                     this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
 
                     try {
+                      let availableModels: string[] | undefined;
+                      if (source === 'cloud') {
+                        const liveCatalog = await this.cloudClient.getModels().catch(() => null);
+                        if (liveCatalog?.models?.length) {
+                          availableModels = liveCatalog.models.map((m) => m.id);
+                        }
+                      } else if (cfg.providers[providerId]?.models?.length) {
+                        availableModels = cfg.providers[providerId].models;
+                      }
+
                       const cuRes = await this.computerUseHarness.run({
                         goal,
                         driverKind: requestedDriver,
                         initialUrl,
                         preferStructuredDom,
+                        availableModels,
+                        fallbackModel: model,
                         config: cuCfg,
                         signal: turn.abortController.signal,
                         cloudClient: this.cloudClient,

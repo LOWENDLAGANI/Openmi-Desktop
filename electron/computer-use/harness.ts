@@ -48,7 +48,7 @@ export interface ComputerUseApprovalRequest {
 }
 
 export interface ComputerUseLlmCallerParams {
-  model: ComputerUseModelId;
+  model: string;
   messages: MultimodalLlmMessage[];
   parallelToolCalls: boolean;
   reasoningEffort: 'auto' | 'low' | 'medium' | 'high';
@@ -65,6 +65,10 @@ export interface ComputerUseRunOptions {
   initialUrl?: string;
   preferStructuredDom?: boolean;
   requestedModel?: ComputerUseModelId;
+  /** Live model catalog IDs from Openmi Cloud or BYOK provider. */
+  availableModels?: string[];
+  /** Fallback model ID (e.g. active PromptBar model) if a locked model isn't in the catalog. */
+  fallbackModel?: string;
   config?: Partial<ComputerUseConfig>;
   signal: AbortSignal;
   /** Optional injected driver (used in tests or custom driver setups). */
@@ -88,7 +92,7 @@ export interface ComputerUseRunResult {
   steps: number;
   actionsExecuted: number;
   driver: ComputerUseDriverKind;
-  model: ComputerUseModelId;
+  model: string;
   events: ComputerUseActionEvent[];
 }
 
@@ -334,6 +338,8 @@ export class ComputerUseHarness {
       hasScreenshot: currentStateMode === 'screen',
       isStructuredDomTask: driver.kind === 'browser' && Boolean(options.preferStructuredDom),
       requestedModel: options.requestedModel,
+      availableModels: options.availableModels,
+      fallbackModel: options.fallbackModel,
     });
 
     const screenshotMeta = new Map<number, string>();
@@ -383,6 +389,8 @@ export class ComputerUseHarness {
             currentStateMode === 'dom' &&
             Boolean(options.preferStructuredDom),
           requestedModel: options.requestedModel,
+          availableModels: options.availableModels,
+          fallbackModel: options.fallbackModel,
         });
 
         // Prune older screenshots (keep latest 1-2) and enforce model token budget (<100K for Haiku)
@@ -784,23 +792,41 @@ export class ComputerUseHarness {
         }))
       : params.messages;
 
-    const result = await streamLlmStep({
-      source,
-      model: params.model,
-      provider: options.provider,
-      cloudClient: options.cloudClient,
-      messages: wireMessages,
-      reasoningEffort: params.reasoningEffort,
-      toolsOverride: wireTools,
-      ...(isCloud ? { allowedTools: [] } : {}),
-      parallelToolCalls: params.parallelToolCalls,
-      callbacks: {
-        onThinkingDelta: () => {},
-        onTextDelta: () => {},
-        onStatus: options.onStatus,
-        signal: params.signal,
-      },
-    });
+    const invoke = (targetModel: string) =>
+      streamLlmStep({
+        source,
+        model: targetModel,
+        provider: options.provider,
+        cloudClient: options.cloudClient!,
+        messages: wireMessages,
+        reasoningEffort: params.reasoningEffort,
+        toolsOverride: wireTools,
+        ...(isCloud ? { allowedTools: [] } : {}),
+        parallelToolCalls: params.parallelToolCalls,
+        callbacks: {
+          onThinkingDelta: () => {},
+          onTextDelta: () => {},
+          onStatus: options.onStatus,
+          signal: params.signal,
+        },
+      });
+
+    let result: StreamTurnResult;
+    try {
+      result = await invoke(params.model);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isCatalogMiss =
+        /not in the configured model catalog|model.*not found|unknown model/i.test(msg);
+      if (isCatalogMiss && options.fallbackModel && options.fallbackModel !== params.model) {
+        options.onStatus?.(
+          `Computer-Use: ${params.model} unavailable on proxy — falling back to ${options.fallbackModel}…`
+        );
+        result = await invoke(options.fallbackModel);
+      } else {
+        throw err;
+      }
+    }
 
     if (!isCloud) return result;
     return {
@@ -819,7 +845,7 @@ export class ComputerUseHarness {
       steps: number;
       actionsExecuted: number;
       driver: ComputerUseDriverKind;
-      model: ComputerUseModelId;
+      model: string;
       events: ComputerUseActionEvent[];
     }
   ): ComputerUseRunResult {
