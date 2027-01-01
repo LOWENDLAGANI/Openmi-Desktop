@@ -457,29 +457,42 @@ export const PromptBar: React.FC<PromptBarProps> = ({
             </div>
 
             {/* Computer-Use Popover Trigger */}
-            {onUpdateComputerUseConfig && (
+            {onUpdateComputerUseConfig && (() => {
+              const activeModelMainAgentOnly =
+                config?.activeSource === 'cloud' &&
+                cloudModels.some((m) => m.id === config.activeModel && m.mainAgentOnly);
+              return (
               <div className="relative">
                 <button
                   type="button"
+                  disabled={activeModelMainAgentOnly}
                   onClick={() =>
                     setOpenMenu((m) => (m === 'computer-use' ? null : 'computer-use'))
                   }
-                  title="Computer-Use Harness (AI cursor + browser/OS automation)"
+                  title={
+                    activeModelMainAgentOnly
+                      ? 'Main Agent Only — Swarm, subagents, and Computer-Use are disabled for this model'
+                      : 'Computer-Use Harness (AI cursor + browser/OS automation)'
+                  }
                   className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors ${
-                    computerUseStatus?.running
-                      ? 'bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
-                      : computerUseStatus?.enabled === false
-                        ? 'text-[var(--text-faint)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                    activeModelMainAgentOnly
+                      ? 'text-[var(--text-faint)] opacity-60 cursor-not-allowed'
+                      : computerUseStatus?.running
+                        ? 'bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                        : computerUseStatus?.enabled === false
+                          ? 'text-[var(--text-faint)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                   }`}
                 >
                   <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    {computerUseStatus?.enabled === false
-                      ? 'CU Off'
-                      : `CU · ${computerUseStatus?.approvalMode ?? config?.computerUse?.approvalMode ?? 'auto'}`}
+                    {activeModelMainAgentOnly
+                      ? 'Main only'
+                      : computerUseStatus?.enabled === false
+                        ? 'CU Off'
+                        : `CU · ${computerUseStatus?.approvalMode ?? config?.computerUse?.approvalMode ?? 'auto'}`}
                   </span>
-                  <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                  {!activeModelMainAgentOnly && <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />}
                 </button>
 
                 <AnimatePresence>
@@ -556,7 +569,8 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   )}
                 </AnimatePresence>
               </div>
-            )}
+              );
+            })()}
           </div>
 
           {/* Right: Emergency Stop (when Computer-Use active) + Circular Send / Stop Button */}

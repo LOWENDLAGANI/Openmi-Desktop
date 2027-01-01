@@ -428,11 +428,32 @@ export class OpenmiCloudClient {
     };
   }
 
+  private async fetchMainAgentOnlyModelIds(accessToken?: string): Promise<Set<string>> {
+    try {
+      const res = await fetch(`${OPENMI_SUPABASE_URL}/rest/v1/rpc/get_model_agent_policies`, {
+        method: 'POST',
+        headers: this.baseHeaders(accessToken),
+        body: '{}',
+      });
+      if (!res.ok) return new Set();
+      const data = (await res.json()) as Record<string, unknown>;
+      const list = Array.isArray(data.main_agent_only_models) ? data.main_agent_only_models : [];
+      return new Set(
+        list.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      );
+    } catch {
+      return new Set();
+    }
+  }
+
   async getModels(): Promise<CloudModelsResponse> {
     const session = await this.ensureValidSession();
-    const res = await fetch(`${OPENMI_SUPABASE_URL}/functions/v1/models`, {
-      headers: this.baseHeaders(session?.accessToken),
-    });
+    const [res, mainAgentOnlyIds] = await Promise.all([
+      fetch(`${OPENMI_SUPABASE_URL}/functions/v1/models`, {
+        headers: this.baseHeaders(session?.accessToken),
+      }),
+      this.fetchMainAgentOnlyModelIds(session?.accessToken),
+    ]);
     if (!res.ok) {
       throw new Error(`Failed to fetch model catalog (HTTP ${res.status})`);
     }
@@ -457,10 +478,11 @@ export class OpenmiCloudClient {
         if (freePoolPct === null && typeof m.free_pool_availability_pct === 'number') {
           freePoolPct = m.free_pool_availability_pct;
         }
+        const id = String(m.id);
         return {
-          id: String(m.id),
-          label: String(m.label ?? m.display_name ?? m.id),
-          displayName: String(m.display_name ?? m.label ?? m.id),
+          id,
+          label: String(m.label ?? m.display_name ?? id),
+          displayName: String(m.display_name ?? m.label ?? id),
           contextWindow: Number(m.context_window ?? 128_000),
           paidOnly: Boolean(m.paid_only),
           ultraOnly: Boolean(m.ultra_only),
@@ -468,6 +490,7 @@ export class OpenmiCloudClient {
           providerName: typeof m.provider_name === 'string' ? m.provider_name : undefined,
           freeUnlimited: Boolean(m.free_unlimited),
           tokenMultiplier: typeof m.token_multiplier === 'number' ? m.token_multiplier : undefined,
+          mainAgentOnly: Boolean(m.main_agent_only) || mainAgentOnlyIds.has(id),
         };
       });
 

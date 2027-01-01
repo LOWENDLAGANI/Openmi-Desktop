@@ -342,6 +342,7 @@ export interface CloudModel {
   providerName?: string;
   freeUnlimited?: boolean;
   tokenMultiplier?: number;
+  mainAgentOnly?: boolean;
 }
 
 export interface CloudModelsResponse {

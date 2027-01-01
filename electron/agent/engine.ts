@@ -32,6 +32,7 @@ import { LlmApiError, streamLlmStep, type LlmMessage } from './llm';
 import { McpManager } from './mcp';
 import { PathGuard } from './pathGuard';
 import {
+  AGENT_TOOLS,
   capOutput,
   COMPUTER_USE_TOOL_ALIASES,
   COMPUTER_USE_TOOL_NAME,
@@ -82,6 +83,7 @@ export class OpenmiAgentEngine {
   private readonly sessionMessages = new Map<string, LlmMessage[]>();
   private readonly sessionTokens = new Map<string, SessionTokenState>();
   private readonly modelContextCache = new Map<string, number>();
+  private readonly modelMainAgentOnlyCache = new Map<string, boolean>();
   private readonly pendingApprovals = new Map<
     string,
     { request: ApprovalRequestEvent; resolve: (decision: 'approve' | 'reject') => void }
@@ -402,18 +404,26 @@ export class OpenmiAgentEngine {
     }
   }
 
-  private buildSystemPrompt(guard: PathGuard): string {
+  private buildSystemPrompt(guard: PathGuard, mainAgentOnly = false): string {
     const instructions = guard.loadProjectInstructions();
     const cuCfg = this.getComputerUseConfig();
-    const computerUseHint = cuCfg.enabled
-      ? `You also have the \`${COMPUTER_USE_TOOL_NAME}\` tool for controlling the Windows desktop GUI or a web browser (driver: "os" or "browser", optional url). Use \`${COMPUTER_USE_TOOL_NAME}\` whenever the user asks to click, type, open apps, inspect the screen, or interact with web pages.`
+    const computerUseHint =
+      cuCfg.enabled && !mainAgentOnly
+        ? `You also have the \`${COMPUTER_USE_TOOL_NAME}\` tool for controlling the Windows desktop GUI or a web browser (driver: "os" or "browser", optional url). Use \`${COMPUTER_USE_TOOL_NAME}\` whenever the user asks to click, type, open apps, inspect the screen, or interact with web pages.`
+        : '';
+    const mainAgentOnlyHint = mainAgentOnly
+      ? `Main Agent Only mode is enabled for this model: Swarm, Subagents, and Computer-Use auxiliary agents are disabled. Complete the task directly as the main agent using your core workspace tools.`
       : '';
+    const toolList = mainAgentOnly
+      ? `list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch, ${TASK_COMPLETE_TOOL_NAME}`
+      : `list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch, ${COMPUTER_USE_TOOL_NAME}, ${TASK_COMPLETE_TOOL_NAME}`;
     return [
       `You are Openmi, a precise local-first Windows desktop AI coding agent.`,
       `Workspace root: ${guard.root}`,
       `Current PathGuard permission mode: ${guard.permissionMode}`,
-      `Use the provided tools (list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch, ${COMPUTER_USE_TOOL_NAME}, ${TASK_COMPLETE_TOOL_NAME}) to inspect and modify files directly inside the workspace.`,
+      `Use the provided tools (${toolList}) to inspect and modify files directly inside the workspace.`,
       computerUseHint,
+      mainAgentOnlyHint,
       `For run_command: always choose timeout_ms (2000-600000, default 30000) to match expected runtime (e.g. 15000 for quick checks, 120000-300000 for installs/tests/builds, up to 600000 for large builds). Use run_in_background=true for servers and watchers, then inspect with read_task_output or terminate with stop_task.`,
       `Always read files before editing them. Keep edits minimal and accurate. Never attempt to access files outside the workspace root.`,
       `Keep working autonomously until the entire user request is fully completed and verified. Do not stop mid-task after announcing what you plan to do next—invoke the next tool directly. Once all requested work is finished (or if you are blocked or need user input), provide your concise final response and call ${TASK_COMPLETE_TOOL_NAME}.`,
@@ -430,7 +440,9 @@ export class OpenmiAgentEngine {
     signal: AbortSignal
   ): Promise<number> {
     const cached = this.modelContextCache.get(model);
-    if (cached && cached > 0) return cached;
+    if (cached && cached > 0 && (source !== 'cloud' || this.modelMainAgentOnlyCache.has(model))) {
+      return cached;
+    }
     if (source === 'cloud' && !signal.aborted) {
       try {
         const res = await new Promise<Awaited<ReturnType<OpenmiCloudClient['getModels']>> | null>(
@@ -454,6 +466,7 @@ export class OpenmiAgentEngine {
             if (m.contextWindow > 0) {
               this.modelContextCache.set(m.id, m.contextWindow);
             }
+            this.modelMainAgentOnlyCache.set(m.id, Boolean(m.mainAgentOnly));
           }
           const matched = this.modelContextCache.get(model);
           if (matched && matched > 0) return matched;
@@ -506,6 +519,13 @@ export class OpenmiAgentEngine {
       model,
       turn.abortController.signal
     );
+    const mainAgentOnly = source === 'cloud' && this.modelMainAgentOnlyCache.get(model) === true;
+    const mainAgentTools = mainAgentOnly
+      ? AGENT_TOOLS.filter((t) => !COMPUTER_USE_TOOL_ALIASES.has(t.function.name))
+      : null;
+    const mainAgentAllowedTools = mainAgentOnly
+      ? mainAgentTools!.map((t) => t.function.name)
+      : undefined;
     if (turn.abortController.signal.aborted || turn.finished) {
       this.finishTurn(turn, 'cancelled');
       return;
@@ -589,7 +609,7 @@ export class OpenmiAgentEngine {
         }
 
         // Refresh system prompt so live permission mode or OPENMI.md changes take effect mid-turn
-        history[0] = { role: 'system', content: this.buildSystemPrompt(guard) };
+        history[0] = { role: 'system', content: this.buildSystemPrompt(guard, mainAgentOnly) };
         history = sanitizeToolCallHistory(history);
         this.sessionMessages.set(turn.sessionId, history);
 
@@ -619,6 +639,7 @@ export class OpenmiAgentEngine {
 
         let stepResult;
         try {
+          const mcpTools = this.mcpManager.getToolDefinitions();
           stepResult = await streamLlmStep({
             source,
             model,
@@ -626,7 +647,14 @@ export class OpenmiAgentEngine {
             cloudClient: this.cloudClient,
             messages: history,
             reasoningEffort,
-            extraTools: this.mcpManager.getToolDefinitions(),
+            ...(mainAgentTools
+              ? {
+                  toolsOverride: [...mainAgentTools, ...mcpTools],
+                  allowedTools: mainAgentAllowedTools,
+                }
+              : {
+                  extraTools: mcpTools,
+                }),
             persistentRetry: true,
             callbacks: {
               signal: turn.abortController.signal,
@@ -1065,7 +1093,21 @@ export class OpenmiAgentEngine {
             };
           } else {
             try {
-              if (COMPUTER_USE_TOOL_ALIASES.has(tc.name)) {
+              const isBlockedAuxiliaryTool =
+                mainAgentOnly &&
+                (COMPUTER_USE_TOOL_ALIASES.has(tc.name) ||
+                  tc.name === 'spawn_agent' ||
+                  tc.name.startsWith('swarm_') ||
+                  tc.name.startsWith('mcp__openmi__swarm_'));
+              if (isBlockedAuxiliaryTool) {
+                toolRes = {
+                  ok: false,
+                  rejected: true,
+                  output:
+                    'Swarm, subagents, and Computer-Use are disabled for this model (Main Agent only). Complete the task directly as the main agent.',
+                  summary: 'Main Agent only',
+                };
+              } else if (COMPUTER_USE_TOOL_ALIASES.has(tc.name)) {
                 const cuCfg = this.getComputerUseConfig();
                 if (!cuCfg.enabled) {
                   toolRes = {
