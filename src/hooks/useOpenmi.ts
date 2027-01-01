@@ -158,9 +158,21 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
     }
 
     case 'turn/status': {
-      return turns.map((turn) =>
-        turn.turnId === event.turnId ? { ...turn, statusMessage: event.message } : turn
-      );
+      return turns.map((turn) => {
+        if (turn.turnId !== event.turnId) return turn;
+        const incoming = event.queueWait ?? null;
+        const nextQueueWait = incoming
+          ? {
+              ...incoming,
+              startedAtMs: turn.queueWait?.startedAtMs ?? incoming.startedAtMs,
+            }
+          : null;
+        return {
+          ...turn,
+          statusMessage: event.message,
+          queueWait: event.message == null ? null : nextQueueWait,
+        };
+      });
     }
 
     case 'turn/completed': {
@@ -170,6 +182,7 @@ function applyEventToTurns(turns: FeedTurn[], event: AgentEvent): FeedTurn[] {
               ...turn,
               status: event.status,
               statusMessage: null,
+              queueWait: null,
               error: event.error,
               stopInfo: event.stopInfo,
               items: turn.items.map((item) =>

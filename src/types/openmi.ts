@@ -22,6 +22,7 @@ import type {
   McpServerConfig,
   OpenmiConfig,
   PermissionMode,
+  QueueWaitInfo,
   ReasoningEffort,
   ReasoningEffortOption,
   RemoteControlConfig,
@@ -61,6 +62,7 @@ export type {
   OpenmiBridge,
   OpenmiConfig,
   PermissionMode,
+  QueueWaitInfo,
   ReasoningEffort,
   ReasoningEffortOption,
   RemoteControlConfig,
@@ -105,6 +107,7 @@ export interface FeedTurn {
   timestamp: string;
   status: 'running' | 'paused' | 'success' | 'cancelled' | 'error';
   statusMessage?: string | null;
+  queueWait?: QueueWaitInfo | null;
   error?: string;
   stopInfo?: TurnStopInfo;
   items: FeedItem[];

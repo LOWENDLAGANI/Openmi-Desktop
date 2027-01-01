@@ -627,14 +627,16 @@ export class OpenmiAgentEngine {
             messages: history,
             reasoningEffort,
             extraTools: this.mcpManager.getToolDefinitions(),
+            persistentRetry: true,
             callbacks: {
               signal: turn.abortController.signal,
-              onStatus: (message) => {
+              onStatus: (message, queueWait) => {
                 this.emitForTurn(turn, {
                   type: 'turn/status',
                   sessionId: turn.sessionId,
                   turnId: turn.turnId,
                   message,
+                  queueWait: queueWait ?? null,
                 });
               },
               onThinkingDelta: (chunk) => {
@@ -1139,12 +1141,13 @@ export class OpenmiAgentEngine {
                             chunk: `[${ev.status}] ${ev.action}: ${ev.target}${coordSuffix}\n`,
                           });
                         },
-                        onStatus: (msg) => {
+                        onStatus: (msg, queueWait) => {
                           this.emitForTurn(turn, {
                             type: 'turn/status',
                             sessionId: turn.sessionId,
                             turnId: turn.turnId,
                             message: msg,
+                            queueWait: queueWait ?? null,
                           });
                         },
                         requestApproval: async (req) => {

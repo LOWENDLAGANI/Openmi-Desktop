@@ -1,4 +1,9 @@
-import { normalizeReasoningEffort, type ByokProviderConfig, type ReasoningEffort } from './types';
+import {
+  normalizeReasoningEffort,
+  type ByokProviderConfig,
+  type QueueWaitInfo,
+  type ReasoningEffort,
+} from './types';
 import {
   OPENMI_APP_VERSION,
   OPENMI_PUBLISHABLE_KEY,
@@ -75,7 +80,7 @@ export interface StreamTurnResult {
 export interface StreamCallbacks {
   onThinkingDelta: (chunk: string) => void;
   onTextDelta: (chunk: string) => void;
-  onStatus?: (message: string | null) => void;
+  onStatus?: (message: string | null, queueWait?: QueueWaitInfo | null) => void;
   signal: AbortSignal;
 }
 
@@ -87,31 +92,60 @@ const DEFAULT_FETCH_HEADERS_TIMEOUT_MS = 90_000;
 const DEFAULT_RETRY_DELAY_UNIT_MS = 1_000;
 
 const TRANSIENT_429_CODES = new Set([
+  '429',
+  'http_429',
   'rate_limited_burst',
   'rate_limited_rpm',
   'rate_limited_tpm',
   'concurrency_limit',
   'rate_limited_ip',
   'global_rate_limited',
+  'upstream_rate_limited',
+  'provider_rate_limited',
   'queue_full',
+  'queue_timeout',
   'rate_limited',
+  'rate_limit',
+  'rate_limit_exceeded',
   'too_many_requests',
   'overloaded',
+  'cooldown',
 ]);
 
 const NON_RETRYABLE_429_CODES = new Set([
   'insufficient_credits',
+  'insufficient_quota',
+  'out_of_credits',
+  'daily_limit',
   'daily_limit_exceeded',
+  'monthly_limit',
   'quota_exceeded',
+  'quota_exhausted',
+  'starter_quota_exhausted',
   'plan_limit',
+  'plan_required',
+  'paid_only',
+  'ultra_only',
+  'upgrade_required',
   'free_pool_exhausted',
   'payment_required',
+  'unauthorized',
+  'invalid_token',
+  'session_expired',
+  'forbidden',
+  'account_banned',
   'account_suspended',
   'billing_limit_reached',
+  'context_length_exceeded',
+  'invalid_request',
+  'invalid_request_error',
+  'bad_request',
+  'model_not_found',
 ]);
 
 const TRANSIENT_SSE_CODES = new Set([
   '408',
+  '425',
   '429',
   '500',
   '502',
@@ -126,11 +160,34 @@ const TRANSIENT_SSE_CODES = new Set([
   'upstream_error',
   'upstream_timeout',
   'upstream_unreachable',
+  'provider_busy',
+  'provider_timeout',
   'stream_truncated',
   'stream_error',
   'overloaded',
+  'overloaded_error',
+  'service_unavailable',
+  'gateway_timeout',
+  'bad_gateway',
+  'capacity_exceeded',
+  'high_traffic',
   'rate_limited',
+  'rate_limit',
+  'rate_limit_exceeded',
+  'too_many_requests',
+  'queue_full',
 ]);
+
+const PERMANENT_QUOTA_OR_AUTH_REGEX =
+  /\b(insufficient\s*(quota|credits?|balance|coins?|tokens?|funds?)|out\s+of\s+(quota|credits?)|not\s+enough\s*(credits?|coins?|quota|balance)|starter[_\s-]?quota|daily\s*(token\s*)?limit|monthly\s*limit|free\s*pool|top\s*up|billing|paid[_\s-]?only|ultra[_\s-]?only|upgrade\s+required|plan\s+required|payment\s+required|pass\s+expired|subscription\s+expired|unauthorized|forbidden|invalid\s+api\s+key|invalid\s+token|account\s+(banned|suspended)|context\s+length\s+exceeded|maximum\s+context\s+length)\b/i;
+
+const RATE_LIMIT_MSG_REGEX =
+  /\b(rate[_\s-]?limit(?:ed|ing)?|too\s+many\s+requests|requests?\s+per\s+(min|minute|sec|second|hour)|tokens?\s+per\s+(min|minute)|concurrency[_\s-]?limit|queue[_\s-]?(full|timeout|wait)|slow\s+down|try\s+again\s+in|please\s+wait|retry\s+after|cooldown|throttl(?:ed|ing)|http\s*429)\b/i;
+
+const WAIT_MIN_SEC_REGEX =
+  /(\d+)\s*(?:m|min|mins|minute|minutes)\s*(?:and\s+)?(\d+)\s*(?:s|sec|secs|second|seconds)\b/i;
+const WAIT_SINGLE_UNIT_REGEX =
+  /(?:in|after|wait|for)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b/i;
 
 class StreamIdleTimeoutError extends Error {
   constructor(timeoutMs: number) {
@@ -139,22 +196,19 @@ class StreamIdleTimeoutError extends Error {
   }
 }
 
-function isRetryable429(code: string, message: string): boolean {
+export function isPermanentQuotaOrAuthError(status: number, code: string, message: string): boolean {
+  if (status === 400 || status === 401 || status === 402 || status === 403 || status === 404 || status === 413 || status === 422 || status === 426) {
+    return true;
+  }
+  const normCode = code.trim().toLowerCase();
+  if (NON_RETRYABLE_429_CODES.has(normCode)) return true;
+  return PERMANENT_QUOTA_OR_AUTH_REGEX.test(message);
+}
+
+export function isRetryable429(code: string, message: string): boolean {
+  if (isPermanentQuotaOrAuthError(0, code, message)) return false;
   const normCode = code.trim().toLowerCase();
   if (TRANSIENT_429_CODES.has(normCode)) return true;
-  if (NON_RETRYABLE_429_CODES.has(normCode)) return false;
-  const lower = message.toLowerCase();
-  if (
-    lower.includes('insufficient credit') ||
-    lower.includes('out of credit') ||
-    lower.includes('quota exceeded') ||
-    lower.includes('daily limit') ||
-    lower.includes('free pool') ||
-    lower.includes('top up') ||
-    lower.includes('billing')
-  ) {
-    return false;
-  }
   return true;
 }
 
@@ -168,9 +222,10 @@ function isLikelyContextLengthMessage(message: string, code: string): boolean {
   );
 }
 
-function isRetryableHttpStatus(status: number, code = '', message = ''): boolean {
+export function isRetryableHttpStatus(status: number, code = '', message = ''): boolean {
   if (status === 429) return isRetryable429(code, message);
-  if (status === 408 || (status >= 502 && status <= 504) || (status >= 520 && status <= 529)) {
+  if (isPermanentQuotaOrAuthError(status, code, message)) return false;
+  if (status === 408 || status === 425 || (status >= 502 && status <= 504) || (status >= 520 && status <= 529)) {
     return true;
   }
   if (status === 500) {
@@ -179,12 +234,65 @@ function isRetryableHttpStatus(status: number, code = '', message = ''): boolean
   return false;
 }
 
-function computeRetryWaitSecs(attempt: number, retryAfterSec: number | null, maxWaitSec = 15): number {
+export function computeRetryWaitSecs(
+  attempt: number,
+  retryAfterSec: number | null,
+  maxWaitSec = 15,
+  isRateLimit = false,
+  persistent = false
+): number {
+  const effectiveMaxExplicit = persistent ? 180 : maxWaitSec;
   if (retryAfterSec != null && Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
-    return Math.min(maxWaitSec, Math.max(1, Math.ceil(retryAfterSec)));
+    return Math.min(effectiveMaxExplicit, Math.max(1, Math.ceil(retryAfterSec)));
   }
-  const exp = Math.round(2 * Math.pow(1.35, Math.max(0, attempt - 1)));
+  const safeAttempt = Math.max(1, attempt);
+  if (persistent) {
+    if (isRateLimit) {
+      const table = [4, 8, 15, 25, 35, 45, 60];
+      return table[Math.min(safeAttempt - 1, table.length - 1)];
+    }
+    const table = [3, 6, 10, 15, 20, 30];
+    return table[Math.min(safeAttempt - 1, table.length - 1)];
+  }
+  const exp = Math.round(2 * Math.pow(1.35, Math.max(0, safeAttempt - 1)));
   return Math.min(maxWaitSec, Math.max(1, exp));
+}
+
+export function extractQueuePosition(bodyJson: Record<string, unknown> | null): number | null {
+  if (!bodyJson) return null;
+  const detail = bodyJson.error && typeof bodyJson.error === 'object'
+    ? (bodyJson.error as Record<string, unknown>)
+    : null;
+  const candidates = [
+    bodyJson.position,
+    bodyJson.queue_position,
+    detail?.position,
+    detail?.queue_position,
+  ];
+  for (const val of candidates) {
+    const n = typeof val === 'number' ? val : Number(val);
+    if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+  }
+  return null;
+}
+
+export function estimateQueuePosition(
+  lastServerPosition: number | null,
+  waitSecs: number,
+  attempt: number
+): number {
+  const safeAttempt = Math.max(1, attempt);
+  if (lastServerPosition != null && lastServerPosition > 0) {
+    return Math.max(1, lastServerPosition - (safeAttempt - 1));
+  }
+  const base =
+    waitSecs >= 60 ? 6
+    : waitSecs >= 40 ? 5
+    : waitSecs >= 25 ? 4
+    : waitSecs >= 15 ? 3
+    : waitSecs >= 8 ? 2
+    : 1;
+  return Math.max(1, base - Math.floor((safeAttempt - 1) / 2));
 }
 
 async function fetchWithHeadersTimeout(
@@ -225,8 +333,9 @@ async function fetchWithHeadersTimeout(
 }
 
 export function isTransientSseError(code: string, message: string): boolean {
+  if (isPermanentQuotaOrAuthError(0, code, message)) return false;
   const normCode = code.trim().toLowerCase();
-  if (TRANSIENT_SSE_CODES.has(normCode)) return true;
+  if (TRANSIENT_SSE_CODES.has(normCode) || TRANSIENT_429_CODES.has(normCode)) return true;
   const lower = message.toLowerCase();
   return (
     lower.includes('timed out') ||
@@ -235,14 +344,19 @@ export function isTransientSseError(code: string, message: string): boolean {
     lower.includes('closed the stream') ||
     lower.includes('edge time limit') ||
     lower.includes('temporarily unavailable') ||
+    lower.includes('temporarily overloaded') ||
     lower.includes('overloaded') ||
     lower.includes('bad gateway') ||
     lower.includes('service unavailable') ||
     lower.includes('gateway timeout') ||
+    lower.includes('high traffic') ||
+    lower.includes('high demand') ||
+    lower.includes('at capacity') ||
     lower.includes('connection reset') ||
     lower.includes('socket hang up') ||
     lower.includes('try again') ||
-    lower.includes('retry your request')
+    lower.includes('retry your request') ||
+    RATE_LIMIT_MSG_REGEX.test(message)
   );
 }
 
@@ -264,17 +378,72 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function parseRetryAfterSec(res: Response, bodyJson: Record<string, unknown> | null): number | null {
-  const hdr = res.headers.get('retry-after')?.trim();
+export function parseRetryAfterSec(
+  res: Response | null,
+  bodyJson: Record<string, unknown> | null,
+  message = ''
+): number | null {
+  const hdr = res?.headers.get('retry-after')?.trim();
   if (hdr) {
     const asNum = Number(hdr);
-    if (Number.isFinite(asNum) && asNum > 0) return asNum;
+    if (Number.isFinite(asNum) && asNum > 0) return Math.ceil(asNum);
   }
-  const bodyVal = bodyJson?.retry_after;
-  if (typeof bodyVal === 'number' && Number.isFinite(bodyVal) && bodyVal > 0) {
-    return bodyVal;
+  if (bodyJson) {
+    const detail = bodyJson.error && typeof bodyJson.error === 'object'
+      ? (bodyJson.error as Record<string, unknown>)
+      : null;
+    for (const key of ['retry_after', 'retry_after_sec', 'estimated_wait_sec', 'wait_seconds']) {
+      const raw = bodyJson[key] ?? detail?.[key];
+      const asNum = typeof raw === 'number' ? raw : Number(raw);
+      if (Number.isFinite(asNum) && asNum > 0) return Math.ceil(asNum);
+    }
+    const rawMs = bodyJson.retry_after_ms ?? detail?.retry_after_ms;
+    const msNum = typeof rawMs === 'number' ? rawMs : Number(rawMs);
+    if (Number.isFinite(msNum) && msNum > 0) return Math.max(1, Math.ceil(msNum / 1000));
+  }
+  if (message) {
+    const minSec = WAIT_MIN_SEC_REGEX.exec(message);
+    if (minSec) {
+      const total = Number(minSec[1]) * 60 + Number(minSec[2]);
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+    const single = WAIT_SINGLE_UNIT_REGEX.exec(message);
+    if (single) {
+      const amount = Number(single[1]);
+      const unit = single[2].toLowerCase();
+      if (Number.isFinite(amount) && amount > 0) {
+        if (unit.startsWith('ms') || unit.startsWith('milli')) return Math.max(1, Math.ceil(amount / 1000));
+        if (unit.startsWith('m')) return Math.ceil(amount * 60);
+        return Math.ceil(amount);
+      }
+    }
   }
   return null;
+}
+
+function buildQueueWait(params: {
+  position: number;
+  waitSecs: number;
+  tier: string;
+  pool: string;
+  reason: string;
+  attempt: number;
+  startedAtMs: number;
+  isEstimatedPosition: boolean;
+}): QueueWaitInfo {
+  const nowMs = Date.now();
+  const safeWait = Math.max(1, Math.ceil(params.waitSecs));
+  return {
+    position: Math.max(1, Math.floor(params.position)),
+    estimatedWaitSec: safeWait,
+    tier: params.tier,
+    pool: params.pool,
+    reason: params.reason,
+    attempt: params.attempt,
+    startedAtMs: params.startedAtMs,
+    nextRetryAtMs: nowMs + safeWait * 1000,
+    isEstimatedPosition: params.isEstimatedPosition,
+  };
 }
 
 function parseJsonSafe(raw: string): Record<string, unknown> | null {
@@ -347,6 +516,7 @@ export async function streamLlmStep(options: {
   fetchHeadersTimeoutMs?: number;
   retryDelayUnitMs?: number;
   maxTransientRetries?: number;
+  persistentRetry?: boolean;
 }): Promise<StreamTurnResult> {
   const allTools: ToolDefinition[] =
     options.includeTools === false
@@ -357,6 +527,7 @@ export async function streamLlmStep(options: {
   const headersTimeoutMs = options.fetchHeadersTimeoutMs ?? DEFAULT_FETCH_HEADERS_TIMEOUT_MS;
   const retryDelayUnitMs = options.retryDelayUnitMs ?? DEFAULT_RETRY_DELAY_UNIT_MS;
   const maxTransientRetries = options.maxTransientRetries ?? MAX_TRANSIENT_RETRIES;
+  const persistentRetry = options.persistentRetry ?? false;
 
   if (options.source === 'cloud') {
     return streamOpenmiCloud(
@@ -374,6 +545,7 @@ export async function streamLlmStep(options: {
         headersTimeoutMs,
         retryDelayUnitMs,
         maxTransientRetries,
+        persistentRetry,
       }
     );
   }
@@ -405,6 +577,7 @@ export async function streamLlmStep(options: {
       headersTimeoutMs,
       retryDelayUnitMs,
       maxTransientRetries,
+      persistentRetry,
     });
   }
   return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks, {
@@ -414,6 +587,7 @@ export async function streamLlmStep(options: {
     headersTimeoutMs,
     retryDelayUnitMs,
     maxTransientRetries,
+    persistentRetry,
   });
 }
 
@@ -437,12 +611,24 @@ async function streamOpenmiCloud(
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
     maxTransientRetries: number;
+    persistentRetry: boolean;
   }
 ): Promise<StreamTurnResult> {
   let queueTicket: string | undefined;
   let handoffCount = 0;
   let rateLimitAttempt = 0;
   let transientAttempt = 0;
+  let lastServerPosition: number | null = null;
+  let queueStartedAtMs: number | null = null;
+
+  const ensureQueueStart = () => {
+    if (queueStartedAtMs === null) queueStartedAtMs = Date.now();
+    return queueStartedAtMs;
+  };
+  const clearQueueState = () => {
+    queueStartedAtMs = null;
+    callbacks.onStatus?.(null, null);
+  };
 
   while (!callbacks.signal.aborted) {
     const session = await cloudClient.ensureValidSession();
@@ -475,16 +661,22 @@ async function streamOpenmiCloud(
     const seenCallIds = new Set<string>();
     let sawDone = false;
     let handoffRetrySec: number | null = null;
-    let transientSseRetry = false;
+    const sseRetryState: {
+      handoffMeta: { position: number; estimatedWaitSec: number; tier: string; pool: string } | null;
+      transientSseRetry: { code: string; message: string; isRateLimit: boolean } | null;
+    } = {
+      handoffMeta: null,
+      transientSseRetry: null,
+    };
 
     const thinkParser = new ThinkTagStreamParser(
       (chunk) => {
-        callbacks.onStatus?.(null);
+        clearQueueState();
         thinking += chunk;
         callbacks.onThinkingDelta(chunk);
       },
       (chunk) => {
-        callbacks.onStatus?.(null);
+        clearQueueState();
         text += chunk;
         callbacks.onTextDelta(chunk);
       }
@@ -526,22 +718,73 @@ async function streamOpenmiCloud(
           errText.slice(0, 300) ||
           `HTTP ${res.status}`;
 
-        if (res.status === 429 && isRetryable429(code, msg) && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
+        const serverPos = extractQueuePosition(errJson);
+        if (serverPos != null) lastServerPosition = serverPos;
+
+        if (
+          res.status === 429 &&
+          isRetryable429(code, msg) &&
+          (opts.persistentRetry || rateLimitAttempt < MAX_RATE_LIMIT_RETRIES)
+        ) {
           rateLimitAttempt++;
           const maxWait = code === 'rate_limited_tpm' ? 65 : 20;
-          const waitSecs = computeRetryWaitSecs(rateLimitAttempt, parseRetryAfterSec(res, errJson), maxWait);
+          const waitSecs = computeRetryWaitSecs(
+            rateLimitAttempt,
+            parseRetryAfterSec(res, errJson, msg),
+            maxWait,
+            true,
+            opts.persistentRetry
+          );
+          const pos = serverPos ?? estimateQueuePosition(lastServerPosition, waitSecs, rateLimitAttempt);
+          const queueWait = buildQueueWait({
+            position: pos,
+            waitSecs,
+            tier: 'cooldown',
+            pool: code,
+            reason: code === 'queue_full' ? 'Queue full' : 'Provider rate limit',
+            attempt: rateLimitAttempt,
+            startedAtMs: ensureQueueStart(),
+            isEstimatedPosition: serverPos == null,
+          });
+          const prefix = queueWait.isEstimatedPosition ? `Est. Queue #${pos}` : `Queue #${pos}`;
           callbacks.onStatus?.(
-            `Provider busy (HTTP 429) — retrying (${rateLimitAttempt}/${MAX_RATE_LIMIT_RETRIES}) in ${waitSecs}s…`
+            `${prefix} · ${queueWait.reason} · retrying in ${waitSecs}s…`,
+            queueWait
           );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
         }
 
-        if (isRetryableHttpStatus(res.status, code, msg) && transientAttempt < opts.maxTransientRetries) {
+        if (
+          isRetryableHttpStatus(res.status, code, msg) &&
+          (opts.persistentRetry || transientAttempt < opts.maxTransientRetries)
+        ) {
           transientAttempt++;
-          const waitSecs = computeRetryWaitSecs(transientAttempt, parseRetryAfterSec(res, errJson), 15);
+          const waitSecs = computeRetryWaitSecs(
+            transientAttempt,
+            parseRetryAfterSec(res, errJson, msg),
+            15,
+            false,
+            opts.persistentRetry
+          );
+          const pos = serverPos ?? estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt);
+          const reason = res.status === 408 || res.status === 504 || res.status === 524
+            ? 'Provider timed out'
+            : 'Provider busy';
+          const queueWait = buildQueueWait({
+            position: pos,
+            waitSecs,
+            tier: 'retrying',
+            pool: code,
+            reason,
+            attempt: transientAttempt,
+            startedAtMs: ensureQueueStart(),
+            isEstimatedPosition: serverPos == null,
+          });
+          const prefix = queueWait.isEstimatedPosition ? `Est. Queue #${pos}` : `Queue #${pos}`;
           callbacks.onStatus?.(
-            `Provider slow or unavailable (HTTP ${res.status}) — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+            `${prefix} · ${reason} (HTTP ${res.status}) · retrying in ${waitSecs}s…`,
+            queueWait
           );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
@@ -569,13 +812,13 @@ async function streamOpenmiCloud(
 
         const type = String(ev.type ?? '');
         if (type === 'thinking_delta' && typeof ev.text === 'string') {
-          callbacks.onStatus?.(null);
+          clearQueueState();
           thinking += ev.text;
           callbacks.onThinkingDelta(ev.text);
         } else if (type === 'text_delta' && typeof ev.text === 'string') {
           thinkParser.push(ev.text);
         } else if (type === 'tool_call') {
-          callbacks.onStatus?.(null);
+          clearQueueState();
           const rawId = String(ev.call_id ?? ev.id ?? `call_${Date.now()}_${toolCalls.length}`);
           const id = deduplicateToolCallId(rawId, seenCallIds, toolCalls.length);
           const name = String(ev.tool_name ?? ev.name ?? '').trim();
@@ -592,13 +835,48 @@ async function streamOpenmiCloud(
           if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
             queueTicket = ev.ticket_id.trim();
           }
-          callbacks.onStatus?.('Queued on Openmi Cloud — waiting for provider slot…');
+          const status = typeof ev.status === 'string' ? ev.status : 'waiting';
+          if (status === 'waiting') {
+            const posRaw = typeof ev.position === 'number' ? ev.position : Number(ev.position);
+            const pos = Number.isFinite(posRaw) && posRaw >= 1 ? Math.floor(posRaw) : (lastServerPosition ?? 1);
+            lastServerPosition = pos;
+            const estRaw = typeof ev.estimated_wait_sec === 'number' ? ev.estimated_wait_sec : Number(ev.estimated_wait_sec);
+            const estSec = Number.isFinite(estRaw) && estRaw >= 1 ? Math.ceil(estRaw) : 5;
+            const tier = typeof ev.tier === 'string' && ev.tier ? ev.tier : 'free';
+            const pool = typeof ev.pool === 'string' ? ev.pool : '';
+            const queueWait = buildQueueWait({
+              position: pos,
+              waitSecs: estSec,
+              tier,
+              pool,
+              reason: 'In queue',
+              attempt: handoffCount,
+              startedAtMs: ensureQueueStart(),
+              isEstimatedPosition: false,
+            });
+            callbacks.onStatus?.(`Queue #${pos} · Est. ~${estSec}s`, queueWait);
+          } else {
+            clearQueueState();
+          }
         } else if (type === 'queue_handoff') {
           if (typeof ev.ticket_id === 'string' && ev.ticket_id.trim()) {
             queueTicket = ev.ticket_id.trim();
           }
+          const posRaw = typeof ev.position === 'number' ? ev.position : Number(ev.position);
+          const pos = Number.isFinite(posRaw) && posRaw >= 1 ? Math.floor(posRaw) : (lastServerPosition ?? 1);
+          lastServerPosition = pos;
+          const estRaw = typeof ev.estimated_wait_sec === 'number' ? ev.estimated_wait_sec : Number(ev.estimated_wait_sec);
+          const estSec = Number.isFinite(estRaw) && estRaw >= 1 ? Math.ceil(estRaw) : 5;
           const rawRetry = typeof ev.retry_after === 'number' ? ev.retry_after : Number(ev.retry_after);
-          handoffRetrySec = Number.isFinite(rawRetry) ? Math.min(5, Math.max(1, rawRetry)) : 2;
+          handoffRetrySec = Number.isFinite(rawRetry)
+            ? Math.min(opts.persistentRetry ? 30 : 5, Math.max(1, rawRetry))
+            : 2;
+          sseRetryState.handoffMeta = {
+            position: pos,
+            estimatedWaitSec: estSec,
+            tier: typeof ev.tier === 'string' && ev.tier ? ev.tier : 'free',
+            pool: typeof ev.pool === 'string' ? ev.pool : '',
+          };
           return 'stop';
         } else if (type === 'done') {
           sawDone = true;
@@ -622,7 +900,9 @@ async function streamOpenmiCloud(
           const code = typeof ev.code === 'string' && ev.code ? ev.code : 'stream_error';
           const message = String(ev.message ?? ev.code ?? 'Openmi Cloud stream error');
           const evStatus = typeof ev.status === 'number' ? ev.status : undefined;
-          if (isTransientSseError(code, message)) {
+          const isRateLimitedSse = evStatus === 429 || (isRetryable429(code, message) && (TRANSIENT_429_CODES.has(code.toLowerCase()) || RATE_LIMIT_MSG_REGEX.test(message)));
+          const isTransient = isRateLimitedSse || isTransientSseError(code, message);
+          if (isTransient) {
             if (toolCalls.length > 0) {
               sawDone = true;
               finishReason = 'tool_calls';
@@ -634,8 +914,9 @@ async function streamOpenmiCloud(
               stopDetail = `Cloud SSE error (${code}): ${sanitizeDesktopErrorMessage(message)}`;
               return 'stop';
             }
-            if (transientAttempt < opts.maxTransientRetries) {
-              transientSseRetry = true;
+            const canRetry = opts.persistentRetry || (isRateLimitedSse ? rateLimitAttempt < MAX_RATE_LIMIT_RETRIES : transientAttempt < opts.maxTransientRetries);
+            if (canRetry) {
+              sseRetryState.transientSseRetry = { code, message, isRateLimit: isRateLimitedSse };
               return 'stop';
             }
           }
@@ -653,7 +934,7 @@ async function streamOpenmiCloud(
 
       const errMsg = err instanceof Error ? err.message : String(err);
       if (toolCalls.length > 0) {
-        callbacks.onStatus?.(null);
+        clearQueueState();
         return {
           text,
           thinking,
@@ -669,7 +950,7 @@ async function streamOpenmiCloud(
         };
       }
       if (text.length > 0 || thinking.length > 0) {
-        callbacks.onStatus?.(null);
+        clearQueueState();
         return {
           text,
           thinking,
@@ -684,12 +965,24 @@ async function streamOpenmiCloud(
           completionTokens,
         };
       }
-      if (transientAttempt < opts.maxTransientRetries) {
+      if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
-        const reason = err instanceof StreamIdleTimeoutError ? 'slow response timeout' : 'connection dropped';
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+        const pos = estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt);
+        const reason = err instanceof StreamIdleTimeoutError ? 'Provider timed out' : 'Reconnecting';
+        const queueWait = buildQueueWait({
+          position: pos,
+          waitSecs,
+          tier: 'retrying',
+          pool: err instanceof StreamIdleTimeoutError ? 'idle_timeout' : 'network_retry',
+          reason,
+          attempt: transientAttempt,
+          startedAtMs: ensureQueueStart(),
+          isEstimatedPosition: true,
+        });
         callbacks.onStatus?.(
-          `Provider ${reason} — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          `Est. Queue #${pos} · ${reason} · retrying in ${waitSecs}s…`,
+          queueWait
         );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
@@ -700,7 +993,7 @@ async function streamOpenmiCloud(
     thinkParser.flush();
 
     if (handoffRetrySec !== null) {
-      if (handoffCount >= MAX_QUEUE_HANDOFFS) {
+      if (!opts.persistentRetry && handoffCount >= MAX_QUEUE_HANDOFFS) {
         throw new LlmApiError(
           'Queue wait timed out during high traffic. Please try again.',
           429,
@@ -708,18 +1001,51 @@ async function streamOpenmiCloud(
         );
       }
       handoffCount++;
+      const handoffMeta = sseRetryState.handoffMeta;
+      const pos = handoffMeta?.position ?? lastServerPosition ?? 1;
+      const queueWait = buildQueueWait({
+        position: pos,
+        waitSecs: handoffRetrySec,
+        tier: handoffMeta?.tier ?? 'free',
+        pool: handoffMeta?.pool ?? '',
+        reason: 'In queue',
+        attempt: handoffCount,
+        startedAtMs: ensureQueueStart(),
+        isEstimatedPosition: false,
+      });
       callbacks.onStatus?.(
-        `Waiting in Openmi Cloud queue (${handoffCount}/${MAX_QUEUE_HANDOFFS}) — retrying in ${handoffRetrySec}s…`
+        `Queue #${pos} · retrying in ${handoffRetrySec}s…`,
+        queueWait
       );
       await sleepAbortable(handoffRetrySec * opts.retryDelayUnitMs, callbacks.signal);
       continue;
     }
 
+    const transientSseRetry = sseRetryState.transientSseRetry;
     if (transientSseRetry) {
-      transientAttempt++;
-      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+      const attempt = transientSseRetry.isRateLimit ? ++rateLimitAttempt : ++transientAttempt;
+      const waitSecs = computeRetryWaitSecs(
+        attempt,
+        parseRetryAfterSec(null, null, transientSseRetry.message),
+        transientSseRetry.isRateLimit ? 60 : 15,
+        transientSseRetry.isRateLimit,
+        opts.persistentRetry
+      );
+      const pos = estimateQueuePosition(lastServerPosition, waitSecs, attempt);
+      const reason = transientSseRetry.isRateLimit ? 'Provider rate limit' : 'Provider busy / timed out';
+      const queueWait = buildQueueWait({
+        position: pos,
+        waitSecs,
+        tier: transientSseRetry.isRateLimit ? 'cooldown' : 'retrying',
+        pool: transientSseRetry.code,
+        reason,
+        attempt,
+        startedAtMs: ensureQueueStart(),
+        isEstimatedPosition: true,
+      });
       callbacks.onStatus?.(
-        `Provider stream interrupted — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        `Est. Queue #${pos} · ${reason} · retrying in ${waitSecs}s…`,
+        queueWait
       );
       await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
       continue;
@@ -731,24 +1057,36 @@ async function streamOpenmiCloud(
       } else if (text.length > 0 || thinking.length > 0) {
         finishReason = 'interrupted';
         stopDetail = stopDetail ?? 'Stream closed before done event';
-      } else if (transientAttempt < opts.maxTransientRetries) {
+      } else if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+        const pos = estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt);
+        const queueWait = buildQueueWait({
+          position: pos,
+          waitSecs,
+          tier: 'retrying',
+          pool: 'stream_truncated',
+          reason: 'Stream closed early',
+          attempt: transientAttempt,
+          startedAtMs: ensureQueueStart(),
+          isEstimatedPosition: true,
+        });
         callbacks.onStatus?.(
-          `Provider closed stream early — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          `Est. Queue #${pos} · Stream closed early · retrying in ${waitSecs}s…`,
+          queueWait
         );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       } else {
         throw new LlmApiError(
-          'The provider closed the stream before finishing its response. Please try again.',
+          'Openmi Cloud closed the stream before finishing its response. Please try again.',
           502,
           'stream_truncated'
         );
       }
     }
 
-    callbacks.onStatus?.(null);
+    clearQueueState();
     return {
       text,
       thinking,
@@ -780,9 +1118,15 @@ async function streamOpenAiCompatible(
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
     maxTransientRetries: number;
+    persistentRetry: boolean;
   }
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  let queueStartedAtMs: number | null = null;
+  const ensureQueueStart = () => {
+    if (queueStartedAtMs === null) queueStartedAtMs = Date.now();
+    return queueStartedAtMs;
+  };
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -873,12 +1217,36 @@ async function streamOpenAiCompatible(
         const errCode = extractErrorCode(errText) ?? `http_${res.status}`;
         if (
           isRetryableHttpStatus(res.status, errCode, errText) &&
-          transientAttempt < opts.maxTransientRetries
+          (opts.persistentRetry || transientAttempt < opts.maxTransientRetries)
         ) {
           transientAttempt++;
-          const waitSecs = computeRetryWaitSecs(transientAttempt, parseRetryAfterSec(res, errJson), 20);
+          const isRateLimit = res.status === 429;
+          const waitSecs = computeRetryWaitSecs(
+            transientAttempt,
+            parseRetryAfterSec(res, errJson, errText),
+            20,
+            isRateLimit,
+            opts.persistentRetry
+          );
+          const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+          const reason = isRateLimit
+            ? `${provider.name} rate limit`
+            : res.status === 408 || res.status === 504 || res.status === 524
+              ? `${provider.name} timed out`
+              : `${provider.name} busy`;
+          const queueWait = buildQueueWait({
+            position: pos,
+            waitSecs,
+            tier: isRateLimit ? 'cooldown' : 'retrying',
+            pool: errCode,
+            reason,
+            attempt: transientAttempt,
+            startedAtMs: ensureQueueStart(),
+            isEstimatedPosition: true,
+          });
           callbacks.onStatus?.(
-            `${provider.name} slow or busy (HTTP ${res.status}) — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+            `Est. Queue #${pos} · ${reason} (HTTP ${res.status}) · retrying in ${waitSecs}s…`,
+            queueWait
           );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
@@ -916,7 +1284,7 @@ async function streamOpenAiCompatible(
               stopDetail = `${provider.name} SSE error (${code}): ${message}`;
               return 'stop';
             }
-            if (transientAttempt < opts.maxTransientRetries) {
+            if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
               transientSseRetry = true;
               return 'stop';
             }
@@ -1038,12 +1406,24 @@ async function streamOpenAiCompatible(
           completionTokens,
         };
       }
-      if (transientAttempt < opts.maxTransientRetries) {
+      if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
-        const reason = err instanceof StreamIdleTimeoutError ? 'slow response timeout' : 'connection dropped';
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+        const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+        const reason = err instanceof StreamIdleTimeoutError ? `${provider.name} timed out` : `${provider.name} reconnecting`;
+        const queueWait = buildQueueWait({
+          position: pos,
+          waitSecs,
+          tier: 'retrying',
+          pool: err instanceof StreamIdleTimeoutError ? 'idle_timeout' : 'network_retry',
+          reason,
+          attempt: transientAttempt,
+          startedAtMs: ensureQueueStart(),
+          isEstimatedPosition: true,
+        });
         callbacks.onStatus?.(
-          `${provider.name} ${reason} — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          `Est. Queue #${pos} · ${reason} · retrying in ${waitSecs}s…`,
+          queueWait
         );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
@@ -1055,9 +1435,21 @@ async function streamOpenAiCompatible(
 
     if (transientSseRetry) {
       transientAttempt++;
-      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+      const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+      const queueWait = buildQueueWait({
+        position: pos,
+        waitSecs,
+        tier: 'retrying',
+        pool: 'sse_retry',
+        reason: `${provider.name} stream interrupted`,
+        attempt: transientAttempt,
+        startedAtMs: ensureQueueStart(),
+        isEstimatedPosition: true,
+      });
       callbacks.onStatus?.(
-        `${provider.name} stream interrupted — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        `Est. Queue #${pos} · ${provider.name} stream interrupted · retrying in ${waitSecs}s…`,
+        queueWait
       );
       await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
       continue;
@@ -1076,11 +1468,23 @@ async function streamOpenAiCompatible(
           (hadCorrupt
             ? 'Stream closed with truncated tool call JSON'
             : 'Stream closed before [DONE] / finish_reason');
-      } else if (transientAttempt < opts.maxTransientRetries) {
+      } else if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+        const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+        const queueWait = buildQueueWait({
+          position: pos,
+          waitSecs,
+          tier: 'retrying',
+          pool: 'stream_truncated',
+          reason: `${provider.name} closed stream early`,
+          attempt: transientAttempt,
+          startedAtMs: ensureQueueStart(),
+          isEstimatedPosition: true,
+        });
         callbacks.onStatus?.(
-          `${provider.name} closed stream early — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          `Est. Queue #${pos} · ${provider.name} closed stream early · retrying in ${waitSecs}s…`,
+          queueWait
         );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
@@ -1183,9 +1587,15 @@ async function streamAnthropic(
     headersTimeoutMs: number;
     retryDelayUnitMs: number;
     maxTransientRetries: number;
+    persistentRetry: boolean;
   }
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/messages`;
+  let queueStartedAtMs: number | null = null;
+  const ensureQueueStart = () => {
+    if (queueStartedAtMs === null) queueStartedAtMs = Date.now();
+    return queueStartedAtMs;
+  };
   const systemMsg = messages
     .filter((m) => m.role === 'system')
     .map((m) => m.content)
@@ -1275,12 +1685,36 @@ async function streamAnthropic(
         const errCode = extractErrorCode(errText) ?? `http_${res.status}`;
         if (
           isRetryableHttpStatus(res.status, errCode, errText) &&
-          transientAttempt < opts.maxTransientRetries
+          (opts.persistentRetry || transientAttempt < opts.maxTransientRetries)
         ) {
           transientAttempt++;
-          const waitSecs = computeRetryWaitSecs(transientAttempt, parseRetryAfterSec(res, errJson), 20);
+          const isRateLimit = res.status === 429;
+          const waitSecs = computeRetryWaitSecs(
+            transientAttempt,
+            parseRetryAfterSec(res, errJson, errText),
+            20,
+            isRateLimit,
+            opts.persistentRetry
+          );
+          const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+          const reason = isRateLimit
+            ? 'Anthropic rate limit'
+            : res.status === 408 || res.status === 504 || res.status === 524
+              ? 'Anthropic timed out'
+              : 'Anthropic busy';
+          const queueWait = buildQueueWait({
+            position: pos,
+            waitSecs,
+            tier: isRateLimit ? 'cooldown' : 'retrying',
+            pool: errCode,
+            reason,
+            attempt: transientAttempt,
+            startedAtMs: ensureQueueStart(),
+            isEstimatedPosition: true,
+          });
           callbacks.onStatus?.(
-            `Anthropic slow or busy (HTTP ${res.status}) — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+            `Est. Queue #${pos} · ${reason} (HTTP ${res.status}) · retrying in ${waitSecs}s…`,
+            queueWait
           );
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
@@ -1317,7 +1751,7 @@ async function streamAnthropic(
               stopDetail = `Anthropic SSE error (${code}): ${message}`;
               return 'stop';
             }
-            if (transientAttempt < opts.maxTransientRetries) {
+            if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
               transientSseRetry = true;
               return 'stop';
             }
@@ -1409,12 +1843,24 @@ async function streamAnthropic(
           completionTokens,
         };
       }
-      if (transientAttempt < opts.maxTransientRetries) {
+      if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
-        const reason = err instanceof StreamIdleTimeoutError ? 'slow response timeout' : 'connection dropped';
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+        const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+        const reason = err instanceof StreamIdleTimeoutError ? 'Anthropic timed out' : 'Anthropic reconnecting';
+        const queueWait = buildQueueWait({
+          position: pos,
+          waitSecs,
+          tier: 'retrying',
+          pool: err instanceof StreamIdleTimeoutError ? 'idle_timeout' : 'network_retry',
+          reason,
+          attempt: transientAttempt,
+          startedAtMs: ensureQueueStart(),
+          isEstimatedPosition: true,
+        });
         callbacks.onStatus?.(
-          `Anthropic ${reason} — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          `Est. Queue #${pos} · ${reason} · retrying in ${waitSecs}s…`,
+          queueWait
         );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
@@ -1424,9 +1870,21 @@ async function streamAnthropic(
 
     if (transientSseRetry) {
       transientAttempt++;
-      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+      const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+      const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+      const queueWait = buildQueueWait({
+        position: pos,
+        waitSecs,
+        tier: 'retrying',
+        pool: 'sse_retry',
+        reason: 'Anthropic stream interrupted',
+        attempt: transientAttempt,
+        startedAtMs: ensureQueueStart(),
+        isEstimatedPosition: true,
+      });
       callbacks.onStatus?.(
-        `Anthropic stream interrupted — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+        `Est. Queue #${pos} · Anthropic stream interrupted · retrying in ${waitSecs}s…`,
+        queueWait
       );
       await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
       continue;
@@ -1445,11 +1903,23 @@ async function streamAnthropic(
           (hadCorrupt
             ? 'Stream closed with truncated tool input JSON'
             : 'Stream closed before message_stop / stop_reason');
-      } else if (transientAttempt < opts.maxTransientRetries) {
+      } else if (opts.persistentRetry || transientAttempt < opts.maxTransientRetries) {
         transientAttempt++;
-        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15);
+        const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
+        const pos = estimateQueuePosition(null, waitSecs, transientAttempt);
+        const queueWait = buildQueueWait({
+          position: pos,
+          waitSecs,
+          tier: 'retrying',
+          pool: 'stream_truncated',
+          reason: 'Anthropic closed stream early',
+          attempt: transientAttempt,
+          startedAtMs: ensureQueueStart(),
+          isEstimatedPosition: true,
+        });
         callbacks.onStatus?.(
-          `Anthropic closed stream early — retrying (${transientAttempt}/${opts.maxTransientRetries}) in ${waitSecs}s…`
+          `Est. Queue #${pos} · Anthropic closed stream early · retrying in ${waitSecs}s…`,
+          queueWait
         );
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;

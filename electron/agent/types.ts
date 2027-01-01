@@ -169,6 +169,7 @@ export type AgentEvent =
       sessionId: string;
       turnId: string;
       message: string | null;
+      queueWait?: QueueWaitInfo | null;
     }
   | {
       type: 'turn/completed';
@@ -179,6 +180,18 @@ export type AgentEvent =
       stopInfo?: TurnStopInfo;
       timestamp: string;
     };
+
+export interface QueueWaitInfo {
+  position: number;
+  estimatedWaitSec: number;
+  tier: string;
+  pool: string;
+  reason: string;
+  attempt: number;
+  startedAtMs: number;
+  nextRetryAtMs: number;
+  isEstimatedPosition: boolean;
+}
 
 export type ByokProviderId =
   | 'openai'

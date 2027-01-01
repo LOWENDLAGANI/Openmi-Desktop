@@ -82,7 +82,7 @@ export interface ComputerUseRunOptions {
   source?: 'cloud' | 'byok';
   provider?: ByokProviderConfig;
   onActionEvent?: (event: ComputerUseActionEvent) => void;
-  onStatus?: (message: string | null) => void;
+  onStatus?: (message: string | null, queueWait?: import('../agent/types').QueueWaitInfo | null) => void;
   requestApproval: (req: ComputerUseApprovalRequest) => Promise<'approve' | 'reject'>;
 }
 
@@ -922,6 +922,7 @@ export class ComputerUseHarness {
         toolsOverride: wireTools,
         ...(isCloud ? { allowedTools: [] } : {}),
         parallelToolCalls: params.parallelToolCalls,
+        persistentRetry: true,
         callbacks: {
           onThinkingDelta: () => {},
           onTextDelta: () => {},

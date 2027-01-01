@@ -11,7 +11,17 @@ import {
   reconstructMessagesFromSession,
   sanitizeToolCallHistory,
 } from '../electron/agent/engine';
-import { buildAnthropicMessages, parseToolArguments, streamLlmStep } from '../electron/agent/llm';
+import {
+  buildAnthropicMessages,
+  computeRetryWaitSecs,
+  estimateQueuePosition,
+  isPermanentQuotaOrAuthError,
+  isRetryable429,
+  parseRetryAfterSec,
+  parseToolArguments,
+  streamLlmStep,
+} from '../electron/agent/llm';
+import type { QueueWaitInfo } from '../electron/agent/types';
 import { McpManager } from '../electron/agent/mcp';
 import { PathGuard } from '../electron/agent/pathGuard';
 import {
@@ -2283,6 +2293,96 @@ test('streamLlmStep sends reasoning_effort only when non-auto for cloud and Open
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test('LLM Streaming (persistentRetry): parses Retry-After, estimates queue position, retries past normal caps, and emits QueueWaitInfo', async () => {
+  // Helper unit checks
+  assert.equal(isRetryable429('rate_limit_exceeded', 'Free model busy, retry in 45s'), true);
+  assert.equal(isRetryable429('insufficient_quota', 'Daily token limit reached'), false);
+  assert.equal(isPermanentQuotaOrAuthError(402, 'insufficient_credits', 'Not enough credits'), true);
+  assert.equal(parseRetryAfterSec(null, { retry_after: 75 }, ''), 75);
+  assert.equal(parseRetryAfterSec(null, { error: { retry_after_ms: 4500 } }, ''), 5);
+  assert.equal(parseRetryAfterSec(null, null, 'Rate limited. Please try again in 1m 30s.'), 90);
+  assert.equal(parseRetryAfterSec(null, null, 'Please wait 45 seconds before retrying'), 45);
+  assert.equal(computeRetryWaitSecs(1, 120, 20, true, true), 120);
+  assert.equal(computeRetryWaitSecs(10, null, 20, true, true), 60);
+  assert.equal(computeRetryWaitSecs(10, null, 15, false, true), 30);
+  assert.equal(estimateQueuePosition(5, 20, 2), 4);
+  assert.equal(estimateQueuePosition(2, 20, 5), 1);
+
+  // Live persistentRetry test: exceed maxTransientRetries=2 with 429s + queue_handoff and still succeed
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openmi-persist-ud-'));
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openmi-persist-cfg-'));
+  const configStore = new ConfigStore(userDataDir, configDir);
+  const cloudClient = new OpenmiCloudClient(configStore);
+  (cloudClient as unknown as { ensureValidSession: () => Promise<unknown> }).ensureValidSession = async () => ({
+    accessToken: 'test-token',
+    refreshToken: 'test-refresh',
+    email: 'test@example.com',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+
+  let callNum = 0;
+  const server = http.createServer((_req, res) => {
+    callNum++;
+    if (callNum <= 3) {
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '1' });
+      res.end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Free model busy' } }));
+      return;
+    }
+    if (callNum === 4) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ type: 'queue_handoff', ticket_id: 'tk_99', position: 3, estimated_wait_sec: 12, retry_after: 1, tier: 'free' })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ type: 'text_delta', text: 'Recovered!' })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'done', finish_reason: 'stop' })}\n\n`);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as { port: number };
+
+  const seenQueueWaits: Array<QueueWaitInfo | null | undefined> = [];
+  try {
+    const res = await streamLlmStep({
+      source: 'cloud',
+      model: 'openmi-free',
+      cloudClient,
+      cloudBaseUrl: `http://127.0.0.1:${port}`,
+      messages: [{ role: 'user', content: 'hello' }],
+      includeTools: false,
+      retryDelayUnitMs: 1,
+      maxTransientRetries: 1,
+      persistentRetry: true,
+      callbacks: {
+        onThinkingDelta: () => {},
+        onTextDelta: () => {},
+        onStatus: (_msg, qw) => {
+          seenQueueWaits.push(qw);
+        },
+        signal: new AbortController().signal,
+      },
+    });
+
+    assert.equal(res.text, 'Recovered!');
+    assert.equal(callNum, 5);
+    const nonNullWaits = seenQueueWaits.filter((q): q is QueueWaitInfo => Boolean(q));
+    assert.ok(nonNullWaits.length >= 4);
+    assert.equal(nonNullWaits[0].isEstimatedPosition, true);
+    assert.ok(nonNullWaits[0].position >= 1);
+    const serverHandoffWait = nonNullWaits.find((q) => !q.isEstimatedPosition);
+    assert.ok(serverHandoffWait);
+    assert.equal(serverHandoffWait.position, 3);
+    assert.equal(seenQueueWaits[seenQueueWaits.length - 1], null);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

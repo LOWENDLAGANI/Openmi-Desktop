@@ -256,6 +256,7 @@ export default function App() {
                     <ActionFeed
                       workspace={openmi.workspace}
                       turns={openmi.turns}
+                      cloudCredits={openmi.cloudCredits}
                       onPickWorkspace={() => void openmi.pickWorkspace()}
                       onQuickPrompt={(p) => void openmi.sendPrompt(p)}
                     />

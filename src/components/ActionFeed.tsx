@@ -20,8 +20,16 @@ import {
   Terminal,
   Wrench,
   XCircle,
+  Zap,
 } from 'lucide-react';
-import type { FeedItem, FeedTurn, TurnStopInfo, WorkspaceInfo } from '../types/openmi';
+import type {
+  CloudCredits,
+  FeedItem,
+  FeedTurn,
+  QueueWaitInfo,
+  TurnStopInfo,
+  WorkspaceInfo,
+} from '../types/openmi';
 import {
   SPRING_GENTLE,
   SPRING_SMOOTH,
@@ -34,6 +42,102 @@ import { formatDesktopUiError } from '../lib/errorFormat';
 import { DiffCard } from './DiffCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { OpenmiLogo } from './OpenmiLogo';
+
+const QUEUE_UPGRADE_PROMPT_THRESHOLD_SEC = 10;
+
+function formatQueueDuration(totalSeconds: number): string {
+  const secs = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  if (mins > 0 && rem > 0) return `${mins}m ${rem}s`;
+  if (mins > 0) return `${mins}m`;
+  return `${rem}s`;
+}
+
+const QueueWaitCard: React.FC<{
+  info: QueueWaitInfo;
+  isFreePlan: boolean;
+  payUrl: string;
+}> = ({ info, isFreePlan, payUrl }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [info.startedAtMs, info.nextRetryAtMs]);
+
+  const remainingSec = Math.max(0, Math.floor((info.nextRetryAtMs - nowMs + 500) / 1000));
+  const elapsedSec = Math.max(0, Math.floor((nowMs - info.startedAtMs) / 1000));
+  const showUpgradePrompt = isFreePlan && elapsedSec >= QUEUE_UPGRADE_PROMPT_THRESHOLD_SEC;
+
+  const posBadge = info.isEstimatedPosition ? `Est. #${info.position}` : `#${info.position}`;
+  const reasonText = info.reason || 'In queue';
+  const countdownText =
+    remainingSec > 0
+      ? `Next retry in ${formatQueueDuration(remainingSec)}`
+      : 'Connecting to provider…';
+
+  return (
+    <div className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-3.5 py-2.5 space-y-2">
+      <div className="flex items-center gap-2.5">
+        <Loader2 className="w-4 h-4 animate-spin shrink-0 text-[var(--status-warning-text)]" />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold text-[var(--status-warning-text)]">
+              In Queue
+            </span>
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)]">
+              {posBadge}
+            </span>
+            {info.attempt > 1 && (
+              <span className="text-[11px] text-[var(--status-warning-text)] opacity-75">
+                · Try #{info.attempt}
+              </span>
+            )}
+          </div>
+          <div className="text-xs text-[var(--status-warning-text)] opacity-90">
+            {reasonText} · {countdownText}
+            {elapsedSec >= 5 ? ` · Waited ${formatQueueDuration(elapsedSec)}` : ''}
+          </div>
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {showUpgradePrompt && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={SPRING_SMOOTH}
+            className="overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Zap className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    Waiting on Free tier queue
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Upgrade for priority queue &amp; faster models.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void window.openmi.openExternal(payUrl)}
+                className="shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--text-primary)] text-[var(--bg-app)] hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                Upgrade
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
 
 const URL_TOKEN_RE = /(https?:\/\/[^\s)>,;]+)/g;
 
@@ -63,6 +167,7 @@ function renderLinkedErrorText(text: string): React.ReactNode {
 interface ActionFeedProps {
   workspace: WorkspaceInfo | null;
   turns: FeedTurn[];
+  cloudCredits?: CloudCredits | null;
   onPickWorkspace: () => void;
   onQuickPrompt: (prompt: string) => void;
 }
@@ -391,9 +496,13 @@ const TurnStopFooter: React.FC<{ stopInfo: TurnStopInfo }> = ({ stopInfo }) => {
 export const ActionFeed: React.FC<ActionFeedProps> = ({
   workspace,
   turns,
+  cloudCredits,
   onPickWorkspace,
   onQuickPrompt,
 }) => {
+  const planName = (cloudCredits?.plan ?? '').trim().toLowerCase();
+  const isFreePlan = planName === '' || planName === 'free';
+  const payUrl = cloudCredits?.payUrl || 'https://www.openmi.space/pay';
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
@@ -550,7 +659,13 @@ export const ActionFeed: React.FC<ActionFeedProps> = ({
                 <ItemCard key={item.itemId} item={item} />
               ))}
 
-              {turn.status === 'running' && turn.statusMessage ? (
+              {turn.status === 'running' && turn.queueWait ? (
+                <QueueWaitCard
+                  info={turn.queueWait}
+                  isFreePlan={isFreePlan}
+                  payUrl={payUrl}
+                />
+              ) : turn.status === 'running' && turn.statusMessage ? (
                 <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-xs text-[var(--status-warning-text)]">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span>{turn.statusMessage}</span>
