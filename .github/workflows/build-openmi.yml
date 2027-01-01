@@ -1,0 +1,48 @@
+name: Build Openmi
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [openmi-desktop, test-build]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build-cli:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build CLI
+        run: bun run --cwd packages/cli build -- --single --skip-web-ui
+      - name: Upload CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmi-cli-windows
+          path: packages/cli/dist/cli-windows-x64/bin/opencode.exe
+
+  build-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: packages/desktop
+      - name: Build desktop
+        run: cargo build --locked -p opencode-desktop --profile release-quick
+        working-directory: packages/desktop
+      - name: Upload desktop
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmi-desktop-windows
+          path: packages/desktop/target/release-quick/opencode-desktop.exe
