@@ -1,15 +1,18 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {
   normalizeReasoningEffort,
   type AgentEvent,
   type ApprovalRequestEvent,
+  type ByokProviderConfig,
   type ByokProviderId,
   type CheckpointRecord,
   type PermissionMode,
   type ReasoningEffort,
   type SessionRecord,
   type TaskCompletionStatus,
+  type TodoItem,
   type TurnStopInfo,
   type WorkspaceInfo,
 } from './types';
@@ -18,7 +21,7 @@ import {
   applyPriorTurnToolBudgets,
   buildSummaryPrompt,
   compactWireMessages,
-  CURRENT_TURN_TOOL_RESULT_CAP,
+  computeAdaptiveBudgets,
   FALLBACK_CONTEXT_LIMIT,
   formatWireForSummary,
   isContextOverflowError,
@@ -28,9 +31,17 @@ import { OpenmiCloudClient } from '../cloud';
 import { ConfigStore } from '../config';
 import { sanitizeDesktopErrorMessage } from '../errorMessages';
 import { SessionStore } from '../sessions';
-import { LlmApiError, streamLlmStep, type LlmMessage } from './llm';
+import { LlmApiError, streamLlmStep, type LlmMessage, type LlmToolCall } from './llm';
 import { McpManager } from './mcp';
+import { ModelCatalogService } from './modelCatalog';
 import { PathGuard } from './pathGuard';
+import { buildRuntimeContextSnapshot } from './projectContext';
+import {
+  getSessionShellState,
+  resetSessionShellState,
+  type BackgroundTaskCompletionNotice,
+} from './shellSession';
+import { formatSkillsPromptSection, runLifecycleHooks } from './skillsAndHooks';
 import {
   AGENT_TOOLS,
   capOutput,
@@ -39,8 +50,11 @@ import {
   executeTool,
   mapToolToActionType,
   parseRequestedCommandTimeoutMs,
+  READ_ONLY_TOOL_NAMES,
   TASK_COMPLETE_TOOL_ALIASES,
   TASK_COMPLETE_TOOL_NAME,
+  type ToolDefinition,
+  type ToolExecutionResult,
 } from './tools';
 import {
   ComputerUseHarness,
@@ -56,6 +70,29 @@ const MAX_CONTINUATIONS = 12;
 const MAX_EMPTY_RETRIES = 5;
 const MAX_COMPLETION_NUDGES = 2;
 const LOOP_DETECTION_THRESHOLD = 3;
+const MAX_SUBAGENT_DEPTH = 2;
+
+const SUBAGENT_EXPLORE_TOOLS = new Set([
+  'list_dir',
+  'read_file',
+  'search_files',
+  'grep',
+  'glob',
+  'memory_read',
+  'memory_list',
+  'load_skill',
+]);
+
+const SUBAGENT_RESEARCHER_TOOLS = new Set([
+  ...SUBAGENT_EXPLORE_TOOLS,
+  'web_fetch',
+  'web_search',
+]);
+
+const SUBAGENT_PLAN_TOOLS = new Set([
+  ...SUBAGENT_RESEARCHER_TOOLS,
+  'todo_read',
+]);
 
 interface ActiveTurnState {
   sessionId: string;
@@ -71,25 +108,35 @@ interface SessionTokenState {
   promptChars: number | null;
 }
 
+interface ApprovalResolution {
+  decision: 'approve' | 'reject';
+  answer?: string;
+}
+
 /**
- * Self-contained Codex-style Agent Engine running inside Electron's main process.
- * Zero external CLI dependencies: manages PathGuard, exact-byte checkpoints,
- * MCP stdio servers, streaming LLM calls, live tool execution, pause/takeover, approvals,
- * two-stage context compaction, auto-continuation, and loop detection (parity with Openmi-Android).
+ * Self-contained Agent Engine running inside Electron's main process.
+ * Manages PathGuard (with outside-workspace approval), exact-byte checkpoints,
+ * MCP stdio servers, streaming LLM calls, parallel read-only tool batches,
+ * persistent shell state, subagents & swarm, skills & hooks, plan mode, todos,
+ * full encrypted wire-history persistence, and adaptive two-stage compaction.
  */
 export class OpenmiAgentEngine {
   private guard: PathGuard | null = null;
   private activeTurn: ActiveTurnState | null = null;
   private readonly sessionMessages = new Map<string, LlmMessage[]>();
   private readonly sessionTokens = new Map<string, SessionTokenState>();
+  private readonly sessionTodos = new Map<string, TodoItem[]>();
+  private readonly pendingBgNotices = new Map<string, BackgroundTaskCompletionNotice[]>();
   private readonly modelContextCache = new Map<string, number>();
+  private readonly modelMaxOutputCache = new Map<string, number>();
   private readonly modelMainAgentOnlyCache = new Map<string, boolean>();
   private readonly pendingApprovals = new Map<
     string,
-    { request: ApprovalRequestEvent; resolve: (decision: 'approve' | 'reject') => void }
+    { request: ApprovalRequestEvent; resolve: (decision: 'approve' | 'reject', answer?: string) => void }
   >();
   private readonly computerUseHarness = new ComputerUseHarness();
   private readonly killSwitch = new GlobalKillSwitch();
+  private readonly modelCatalog: ModelCatalogService;
   private computerUseRunning = false;
   private computerUseDriver: ComputerUseDriverKind | null = null;
   private computerUseModel: string | null = null;
@@ -105,8 +152,19 @@ export class OpenmiAgentEngine {
     private readonly computerUseCallbacks?: {
       onActionEvent?: (event: ComputerUseActionEvent) => void;
       onStatusChanged?: (status: ComputerUseStatus) => void;
-    }
-  ) {}
+    },
+    modelCatalog?: ModelCatalogService
+  ) {
+    this.modelCatalog = modelCatalog ?? new ModelCatalogService(configStore.configDir);
+  }
+
+  getModelCatalog(): ModelCatalogService {
+    return this.modelCatalog;
+  }
+
+  getSessionTodos(sessionId: string): TodoItem[] {
+    return this.sessionTodos.get(sessionId) ?? [];
+  }
 
   registerComputerUseKillSwitch(): ComputerUseStatus {
     const cfg = this.getComputerUseConfig();
@@ -197,7 +255,7 @@ export class OpenmiAgentEngine {
     }
     const cfg = this.configStore.load();
     const mode = permissionMode ?? cfg.defaultPermissionMode ?? 'ask';
-    this.guard = new PathGuard(workspacePath, mode);
+    this.guard = new PathGuard(workspacePath, mode, { allowOutsideApproval: true });
     this.configStore.addRecentWorkspace(this.guard.root);
     return this.guard.getWorkspaceInfo();
   }
@@ -215,7 +273,11 @@ export class OpenmiAgentEngine {
     }
     if (mode === 'trusted' || mode === 'read-only') {
       const decision: 'approve' | 'reject' = mode === 'trusted' ? 'approve' : 'reject';
-      for (const reqId of Array.from(this.pendingApprovals.keys())) {
+      for (const [reqId, pending] of Array.from(this.pendingApprovals.entries())) {
+        // Never auto-resolve user questions or outside-workspace access when toggling mode
+        if (pending.request.action === 'question' || pending.request.action === 'outside_workspace') {
+          continue;
+        }
         this.respondApproval(reqId, decision);
       }
     }
@@ -322,7 +384,6 @@ export class OpenmiAgentEngine {
 
     turn.paused = false;
     turn.abortController.abort();
-    // Release any paused waiters or pending approvals cleanly
     const waiters = turn.pauseWaiters.splice(0);
     for (const resolve of waiters) resolve(undefined);
     for (const [reqId, pending] of this.pendingApprovals.entries()) {
@@ -337,21 +398,21 @@ export class OpenmiAgentEngine {
         });
       }
     }
-    // Complete immediately so the UI never hangs waiting on a slow network socket or child process cleanup
     this.finishTurn(turn, 'cancelled');
     return true;
   }
 
-  respondApproval(requestId: string, decision: 'approve' | 'reject'): boolean {
+  respondApproval(requestId: string, decision: 'approve' | 'reject', answer?: string): boolean {
     const pending = this.pendingApprovals.get(requestId);
     if (!pending) return false;
     this.pendingApprovals.delete(requestId);
-    pending.resolve(decision);
+    pending.resolve(decision, answer);
     this.emitEvent({
       type: 'approval/resolved',
       sessionId: pending.request.sessionId,
       requestId,
       decision,
+      ...(answer !== undefined ? { answer } : {}),
     });
     return true;
   }
@@ -404,45 +465,84 @@ export class OpenmiAgentEngine {
     }
   }
 
-  private buildSystemPrompt(guard: PathGuard, mainAgentOnly = false): string {
+  private buildSystemPrompt(guard: PathGuard, sessionId: string, mainAgentOnly = false): string {
+    const shellState = getSessionShellState(sessionId, guard.root);
+    const runtimeSnapshot = buildRuntimeContextSnapshot(guard.root, shellState.cwd);
     const instructions = guard.loadProjectInstructions();
+    const skillsSection = formatSkillsPromptSection(guard.root);
+    const todos = this.sessionTodos.get(sessionId) ?? [];
+    const todoSection =
+      todos.length > 0
+        ? `## Active Session Todo Checklist\n${todos
+            .map((t) => `- [${t.status === 'completed' ? 'x' : t.status === 'in_progress' ? '~' : ' '}] (${t.id}) ${t.content}`)
+            .join('\n')}`
+        : '';
+
     const cuCfg = this.getComputerUseConfig();
     const computerUseHint =
       cuCfg.enabled && !mainAgentOnly
-        ? `You also have the \`${COMPUTER_USE_TOOL_NAME}\` tool for controlling the Windows desktop GUI or a web browser (driver: "os" or "browser", optional url). Use \`${COMPUTER_USE_TOOL_NAME}\` whenever the user asks to click, type, open apps, inspect the screen, or interact with web pages.`
+        ? `You also have \`${COMPUTER_USE_TOOL_NAME}\` for controlling desktop GUI or browser pages (driver: "os" or "browser", optional url).`
+        : '';
+    const planModeHint =
+      guard.permissionMode === 'plan'
+        ? `## Plan Mode Active\nFile writes, edits, patches, moves, and deletes are blocked. Shell commands require explicit user approval. Focus on inspecting the codebase, asking clarifying questions via \`ask_user\`, and producing a crisp implementation plan before asking the user to switch to "ask" or "trusted" mode.`
         : '';
     const mainAgentOnlyHint = mainAgentOnly
-      ? `Main Agent Only mode is enabled for this model: Swarm, Subagents, and Computer-Use auxiliary agents are disabled. Complete the task directly as the main agent using your core workspace tools.`
+      ? `Main Agent Only mode is active for this cloud model: Computer-Use and auxiliary subagents are disabled. Complete the task directly using your core workspace tools.`
       : '';
-    const toolList = mainAgentOnly
-      ? `list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch, ${TASK_COMPLETE_TOOL_NAME}`
-      : `list_dir, read_file, search_files, write_file, edit_file, delete_file, run_command, read_task_output, stop_task, web_fetch, ${COMPUTER_USE_TOOL_NAME}, ${TASK_COMPLETE_TOOL_NAME}`;
+
     return [
-      `You are Openmi, a precise local-first Windows desktop AI coding agent.`,
-      `Workspace root: ${guard.root}`,
-      `Current PathGuard permission mode: ${guard.permissionMode}`,
-      `Use the provided tools (${toolList}) to inspect and modify files directly inside the workspace.`,
+      `You are Openmi, a precise cross-platform desktop AI coding agent.`,
+      runtimeSnapshot,
+      `Current permission mode: ${guard.permissionMode}`,
+      planModeHint,
+      `## Tools & Best Practices`,
+      `- Search & navigation: prefer \`grep\` / \`search_files\` (supports regex, case sensitivity, include/exclude globs) and \`glob\` over running shell find/grep. Read-only calls run in parallel when issued together.`,
+      `- Reading & editing: \`read_file\` reads up to 2000 lines / 50 KB per page and handles UTF-16, images, and PDFs. \`edit_file\` requires a unique match unless \`replace_all=true\`; use \`apply_patch\` for multi-hunk or multi-file edits, \`append_file\` to append, \`move_file\` to rename, and \`delete_file\` (with \`recursive=true\` for folders).`,
+      `- Persistent shell: \`run_command\` persists your working directory (\`cd\`) and exported environment variables across calls in this session. Commands exceeding their foreground timeout automatically move to background and notify you when finished; use \`read_task_output\`, \`send_task_input\`, \`list_tasks\`, and \`stop_task\` to manage them.`,
+      `- Planning & delegation: use \`todo_write\` / \`todo_read\` on multi-step tasks so your checklist survives context compaction, \`ask_user\` when requirements are ambiguous, \`memory_write\` / \`memory_read\` for durable project notes, and \`spawn_agent\` / \`swarm_run_workers\` for parallel codebase research or sharded work.`,
+      `- External paths: if you need to inspect a file outside the workspace root (e.g. a sibling package or global config), call the file tool directly—Openmi will prompt the user for explicit approval.`,
       computerUseHint,
       mainAgentOnlyHint,
-      `For run_command: always choose timeout_ms (2000-600000, default 30000) to match expected runtime (e.g. 15000 for quick checks, 120000-300000 for installs/tests/builds, up to 600000 for large builds). Use run_in_background=true for servers and watchers, then inspect with read_task_output or terminate with stop_task.`,
-      `Always read files before editing them. Keep edits minimal and accurate. Never attempt to access files outside the workspace root.`,
-      `Keep working autonomously until the entire user request is fully completed and verified. Do not stop mid-task after announcing what you plan to do next—invoke the next tool directly. Once all requested work is finished (or if you are blocked or need user input), provide your concise final response and call ${TASK_COMPLETE_TOOL_NAME}.`,
-      `Format responses in clean GitHub-Flavored Markdown. Always include the language identifier on fenced code blocks (e.g. \`\`\`ts, \`\`\`bash, \`\`\`json) and use concise headings, bullet lists, and tables when presenting structured information.`,
+      `Always read files before editing them. Keep edits minimal, accurate, and verified with the project's build/test commands before calling \`${TASK_COMPLETE_TOOL_NAME}\`.`,
+      `Keep working autonomously until the entire user request is completed and verified. Do not stop mid-task after announcing what you plan to do next—invoke the next tool directly. Once finished (or if blocked / awaiting user input), provide a concise final response and call \`${TASK_COMPLETE_TOOL_NAME}\`.`,
+      `Format responses in clean GitHub-Flavored Markdown with language identifiers on fenced code blocks.`,
+      todoSection,
+      skillsSection,
       instructions,
     ]
       .filter(Boolean)
       .join('\n\n');
   }
 
-  private async resolveModelContextLimit(
+  private async resolveModelLimits(
     source: 'cloud' | 'byok',
+    providerId: string,
     model: string,
+    provider: ByokProviderConfig | undefined,
     signal: AbortSignal
-  ): Promise<number> {
-    const cached = this.modelContextCache.get(model);
-    if (cached && cached > 0 && (source !== 'cloud' || this.modelMainAgentOnlyCache.has(model))) {
-      return cached;
+  ): Promise<{ contextWindow: number; maxOutput: number }> {
+    const cacheKey = `${source}:${providerId}:${model}`;
+    const cachedCtx = this.modelContextCache.get(cacheKey);
+    const cachedOut = this.modelMaxOutputCache.get(cacheKey);
+    if (
+      cachedCtx &&
+      cachedCtx > 0 &&
+      (source !== 'cloud' || this.modelMainAgentOnlyCache.has(model))
+    ) {
+      return { contextWindow: cachedCtx, maxOutput: cachedOut ?? 16_384 };
     }
+
+    // 1. Check explicit per-provider saved context window metadata
+    if (source === 'byok' && provider?.modelContextWindows?.[model]) {
+      const ctxWin = provider.modelContextWindows[model];
+      const maxOut = provider.modelMaxOutputs?.[model] ?? 16_384;
+      this.modelContextCache.set(cacheKey, ctxWin);
+      this.modelMaxOutputCache.set(cacheKey, maxOut);
+      return { contextWindow: ctxWin, maxOutput: maxOut };
+    }
+
+    // 2. For cloud models, query Openmi Cloud catalog (with 8s timeout)
     if (source === 'cloud' && !signal.aborted) {
       try {
         const res = await new Promise<Awaited<ReturnType<OpenmiCloudClient['getModels']>> | null>(
@@ -456,7 +556,7 @@ export class OpenmiAgentEngine {
               resolve(val);
             };
             const onAbort = () => done(null);
-            const timer = setTimeout(() => done(null), 4_000);
+            const timer = setTimeout(() => done(null), 8_000);
             signal.addEventListener('abort', onAbort, { once: true });
             this.cloudClient.getModels().then(done, () => done(null));
           }
@@ -464,18 +564,241 @@ export class OpenmiAgentEngine {
         if (res) {
           for (const m of res.models) {
             if (m.contextWindow > 0) {
-              this.modelContextCache.set(m.id, m.contextWindow);
+              this.modelContextCache.set(`cloud:${providerId}:${m.id}`, m.contextWindow);
             }
             this.modelMainAgentOnlyCache.set(m.id, Boolean(m.mainAgentOnly));
           }
-          const matched = this.modelContextCache.get(model);
-          if (matched && matched > 0) return matched;
+          const matched = this.modelContextCache.get(cacheKey);
+          if (matched && matched > 0) {
+            return { contextWindow: matched, maxOutput: 16_384 };
+          }
         }
       } catch {
-        // Fall back to default context window
+        // Fall through to models.dev / builtin catalog
       }
     }
-    return FALLBACK_CONTEXT_LIMIT;
+
+    // 3. Resolve from models.dev cache, local Ollama /api/show, or built-in modern spec table
+    const fromCatalog = await this.modelCatalog.resolveModelLimits(
+      providerId,
+      model,
+      providerId === 'ollama' ? provider?.baseUrl : undefined
+    );
+    if (fromCatalog) {
+      this.modelContextCache.set(cacheKey, fromCatalog.contextWindow);
+      this.modelMaxOutputCache.set(cacheKey, fromCatalog.maxOutput);
+      return fromCatalog;
+    }
+
+    return { contextWindow: FALLBACK_CONTEXT_LIMIT, maxOutput: 16_384 };
+  }
+
+  private isParallelSafeToolCall(tc: LlmToolCall): boolean {
+    if (READ_ONLY_TOOL_NAMES.has(tc.name)) return true;
+    if (tc.name === 'spawn_agent') {
+      const role = String(tc.arguments.role ?? tc.arguments.subagent_type ?? 'explore').toLowerCase();
+      return role !== 'worker';
+    }
+    if (this.mcpManager.isMcpTool(tc.name) && this.mcpManager.isReadOnlyTool(tc.name)) {
+      return true;
+    }
+    return false;
+  }
+
+  private async runSubagent(params: {
+    turn: ActiveTurnState;
+    guard: PathGuard;
+    source: 'cloud' | 'byok';
+    providerId: ByokProviderId;
+    provider: ByokProviderConfig | undefined;
+    model: string;
+    reasoningEffort: ReasoningEffort;
+    contextLimit: number;
+    maxOutput: number;
+    role: 'explore' | 'researcher' | 'plan' | 'worker';
+    prompt: string;
+    maxSteps: number;
+    depth: number;
+    onDelta: (chunk: string) => void;
+    requestApproval: (req: {
+      action:
+        | 'file_edit'
+        | 'file_delete'
+        | 'command'
+        | 'computer_use'
+        | 'outside_workspace'
+        | 'question'
+        | 'plan_approval';
+      target: string;
+      reason: string;
+      diff?: string;
+      options?: string[];
+      allowFreeform?: boolean;
+    }) => Promise<ApprovalResolution>;
+  }): Promise<ToolExecutionResult> {
+    if (params.depth >= MAX_SUBAGENT_DEPTH) {
+      return {
+        ok: false,
+        output: `Subagent nesting limit reached (max depth ${MAX_SUBAGENT_DEPTH}). Complete this task directly instead of spawning deeper agents.`,
+        summary: 'Max subagent depth reached',
+      };
+    }
+
+    const allowedNames =
+      params.role === 'explore'
+        ? SUBAGENT_EXPLORE_TOOLS
+        : params.role === 'researcher'
+          ? SUBAGENT_RESEARCHER_TOOLS
+          : params.role === 'plan'
+            ? SUBAGENT_PLAN_TOOLS
+            : null; // worker gets full workspace tools (minus computer_use & swarm_run_workers)
+
+    const childTools: ToolDefinition[] = AGENT_TOOLS.filter((t) => {
+      const name = t.function.name;
+      if (TASK_COMPLETE_TOOL_ALIASES.has(name) || COMPUTER_USE_TOOL_ALIASES.has(name)) return false;
+      if (name === 'swarm_run_workers' || name === 'ask_user') return false;
+      if (name === 'spawn_agent' && params.depth + 1 >= MAX_SUBAGENT_DEPTH) return false;
+      if (allowedNames) return allowedNames.has(name);
+      return true;
+    });
+
+    const childSystem = [
+      `You are an Openmi "${params.role}" subagent working inside workspace: ${params.guard.root}.`,
+      params.role === 'worker'
+        ? 'You may read, edit files, and run commands needed to complete your assigned subtask cleanly and verify it.'
+        : 'You are a focused read-only analysis/planning subagent. Inspect the codebase thoroughly and return a concise, concrete report with exact file paths and line numbers.',
+      buildRuntimeContextSnapshot(params.guard.root),
+    ].join('\n\n');
+
+    const childHistory: LlmMessage[] = [
+      { role: 'system', content: childSystem },
+      { role: 'user', content: params.prompt },
+    ];
+    const budgets = computeAdaptiveBudgets(params.contextLimit);
+    let finalText = '';
+    let steps = 0;
+
+    for (let s = 0; s < params.maxSteps; s++) {
+      if (params.turn.abortController.signal.aborted || params.turn.finished) {
+        return { ok: false, output: 'Subagent cancelled.', summary: 'Subagent cancelled' };
+      }
+      steps++;
+      const stepRes = await streamLlmStep({
+        source: params.source,
+        model: params.model,
+        provider: params.provider,
+        cloudClient: this.cloudClient,
+        messages: childHistory,
+        reasoningEffort: params.reasoningEffort,
+        toolsOverride: childTools,
+        maxOutputTokens: params.maxOutput,
+        persistentRetry: true,
+        callbacks: {
+          signal: params.turn.abortController.signal,
+          onThinkingDelta: () => {},
+          onTextDelta: (chunk) => {
+            finalText += chunk;
+            params.onDelta(chunk);
+          },
+        },
+      });
+
+      if (stepRes.toolCalls.length === 0) {
+        finalText = stepRes.text.trim() || finalText.trim();
+        break;
+      }
+
+      childHistory.push({
+        role: 'assistant',
+        content: stepRes.text,
+        tool_calls: stepRes.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function' as const,
+          function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+        })),
+      });
+
+      for (const tc of stepRes.toolCalls) {
+        if (allowedNames && !allowedNames.has(tc.name)) {
+          childHistory.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.name,
+            content: `Tool "${tc.name}" is not allowed for "${params.role}" subagent.`,
+          });
+          continue;
+        }
+        const res = await executeTool(tc.name, tc.arguments, {
+          sessionId: `${params.turn.sessionId}_sub_${params.depth}`,
+          turnId: params.turn.turnId,
+          itemId: `sub_${Date.now()}`,
+          guard: params.guard,
+          checkpoints: this.checkpoints,
+          signal: params.turn.abortController.signal,
+          onDelta: () => {},
+          onDiffProposed: (payload) => {
+            this.emitForTurn(params.turn, {
+              type: 'diff/proposed',
+              sessionId: params.turn.sessionId,
+              turnId: params.turn.turnId,
+              itemId: `sub_diff_${Date.now()}`,
+              ...payload,
+            });
+          },
+          onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
+            this.emitForTurn(params.turn, {
+              type: 'checkpoint/saved',
+              sessionId: params.turn.sessionId,
+              checkpointId,
+              timestamp,
+              summary,
+              files,
+            });
+          },
+          requestApproval: params.requestApproval,
+          getTodos: () => this.sessionTodos.get(params.turn.sessionId) ?? [],
+          spawnSubagent:
+            params.depth + 1 < MAX_SUBAGENT_DEPTH
+              ? (sub) =>
+                  this.runSubagent({
+                    ...params,
+                    role: sub.role,
+                    prompt: sub.prompt,
+                    maxSteps: sub.maxSteps ?? 8,
+                    depth: params.depth + 1,
+                  })
+              : undefined,
+        });
+
+        childHistory.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          name: tc.name,
+          content: capOutput(res.output, Math.min(budgets.currentTurnCap, 24_000)),
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      output: finalText || `(Subagent "${params.role}" completed in ${steps} step${steps === 1 ? '' : 's'} with no summary text.)`,
+      summary: `Subagent ${params.role} finished (${steps} steps)`,
+    };
+  }
+
+  private collectModifiedSummary(root: string): string {
+    try {
+      const status = execFileSync('git', ['status', '--short'], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 1_500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      }).trim();
+      return status ? status.split(/\r?\n/).slice(0, 20).join('\n') : '';
+    } catch {
+      return '';
+    }
   }
 
   private async runAgentLoop(
@@ -490,23 +813,29 @@ export class OpenmiAgentEngine {
     const guard = this.guard!;
     const cfg = this.configStore.load();
     const provider = cfg.providers[providerId];
-    const systemPrompt = this.buildSystemPrompt(guard);
+    const systemPrompt = this.buildSystemPrompt(guard, turn.sessionId);
 
-    let history = this.sessionMessages.get(turn.sessionId);
-    if (!history) {
-      const saved = this.sessionStore.loadSession(turn.sessionId);
-      history = saved
-        ? reconstructMessagesFromSession(saved, systemPrompt, turn.turnId)
-        : [{ role: 'system', content: systemPrompt }];
+    const existingHistory = this.sessionMessages.get(turn.sessionId);
+    let history: LlmMessage[];
+    if (existingHistory) {
+      history = existingHistory;
+    } else {
+      // Prefer full encrypted wire history (exact tool_calls + tool outputs) over lossy event reconstruction
+      const savedWire = this.sessionStore.loadWireHistory(turn.sessionId);
+      if (savedWire && savedWire.length > 0) {
+        history = sanitizeToolCallHistory(savedWire);
+      } else {
+        const saved = this.sessionStore.loadSession(turn.sessionId);
+        history = saved
+          ? reconstructMessagesFromSession(saved, systemPrompt, turn.turnId)
+          : [{ role: 'system', content: systemPrompt }];
+      }
     }
-    // Refresh system prompt in case permission mode or OPENMI.md changed
-    history[0] = { role: 'system', content: systemPrompt };
-    // Apply Android-style prior-turn tool output budgets (8k recent prior, 1.5k older prior)
-    if (history.length > 1) {
-      history = applyPriorTurnToolBudgets(history);
+    if (history.length === 0 || history[0].role !== 'system') {
+      history.unshift({ role: 'system', content: systemPrompt });
+    } else {
+      history[0] = { role: 'system', content: systemPrompt };
     }
-    history.push({ role: 'user', content: prompt });
-    this.sessionMessages.set(turn.sessionId, history);
 
     const tokenState = this.sessionTokens.get(turn.sessionId) ?? {
       promptTokens: null,
@@ -514,18 +843,37 @@ export class OpenmiAgentEngine {
     };
     this.sessionTokens.set(turn.sessionId, tokenState);
 
-    const contextLimit = await this.resolveModelContextLimit(
+    const modelLimits = await this.resolveModelLimits(
       source,
+      providerId,
       model,
+      provider,
       turn.abortController.signal
     );
+    const contextLimit = modelLimits.contextWindow;
+    const maxOutput = modelLimits.maxOutput;
+    const adaptiveBudgets = computeAdaptiveBudgets(contextLimit);
+
+    if (history.length > 1) {
+      history = applyPriorTurnToolBudgets(history, contextLimit);
+    }
+    history.push({ role: 'user', content: prompt });
+    this.sessionMessages.set(turn.sessionId, history);
+
+    // Only apply cloud mainAgentOnly policy when actively routing through Openmi Cloud
     const mainAgentOnly = source === 'cloud' && this.modelMainAgentOnlyCache.get(model) === true;
     const mainAgentTools = mainAgentOnly
-      ? AGENT_TOOLS.filter((t) => !COMPUTER_USE_TOOL_ALIASES.has(t.function.name))
+      ? AGENT_TOOLS.filter(
+          (t) =>
+            !COMPUTER_USE_TOOL_ALIASES.has(t.function.name) &&
+            t.function.name !== 'spawn_agent' &&
+            t.function.name !== 'swarm_run_workers'
+        )
       : null;
     const mainAgentAllowedTools = mainAgentOnly
       ? mainAgentTools!.map((t) => t.function.name)
       : undefined;
+
     if (turn.abortController.signal.aborted || turn.finished) {
       this.finishTurn(turn, 'cancelled');
       return;
@@ -543,6 +891,7 @@ export class OpenmiAgentEngine {
           cloudClient: this.cloudClient,
           messages: [{ role: 'user', content: buildSummaryPrompt(transcript) }],
           includeTools: false,
+          maxOutputTokens: Math.min(4_096, maxOutput),
           callbacks: {
             signal: turn.abortController.signal,
             onThinkingDelta: () => {},
@@ -559,17 +908,25 @@ export class OpenmiAgentEngine {
     let continuations = 0;
     let emptyRetries = 0;
     let completionNudges = 0;
+    let todoCheckNudges = 0;
     let totalToolCalls = 0;
     let totalContinuations = 0;
     let totalEmptyRetries = 0;
     let totalCompletionNudges = 0;
     let totalTokens = 0;
     let ranAnyTool = false;
+    let modifiedAnyFile = false;
     let lastStepHadAssistantText = false;
     let lastFailSignature: string | null = null;
     let consecutiveFailCount = 0;
     let overflowRetried = false;
     const providerLabel = source === 'cloud' ? 'Openmi Cloud' : provider?.name || providerId;
+
+    const persistHistory = () => {
+      const sanitized = sanitizeToolCallHistory(history);
+      this.sessionMessages.set(turn.sessionId, sanitized);
+      this.sessionStore.saveWireHistory(turn.sessionId, sanitized);
+    };
 
     const buildStopInfo = (
       overrides: Partial<TurnStopInfo> & Pick<TurnStopInfo, 'reason'>
@@ -587,6 +944,7 @@ export class OpenmiAgentEngine {
     try {
       while (true) {
         if (maxIterations != null && iteration >= maxIterations) {
+          persistHistory();
           this.finishTurn(
             turn,
             'error',
@@ -601,17 +959,34 @@ export class OpenmiAgentEngine {
         iteration++;
 
         if (turn.abortController.signal.aborted || turn.finished) {
+          persistHistory();
           this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
           return;
         }
         await this.waitIfPaused(turn, history);
         if (turn.abortController.signal.aborted || turn.finished) {
+          persistHistory();
           this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
           return;
         }
 
-        // Refresh system prompt so live permission mode or OPENMI.md changes take effect mid-turn
-        history[0] = { role: 'system', content: this.buildSystemPrompt(guard, mainAgentOnly) };
+        // Deliver any completed auto-backgrounded task notices into the conversation automatically
+        const bgNotices = this.pendingBgNotices.get(turn.sessionId);
+        if (bgNotices && bgNotices.length > 0) {
+          const batch = bgNotices.splice(0);
+          const summaryMsg = batch
+            .map(
+              (n) =>
+                `[Background task completed: ${n.taskId}]\nCommand: ${n.command}\nExit code: ${n.exitCode}${
+                  n.timedOut ? ' (timed out)' : ''
+                } (${Math.round(n.durationMs / 1000)}s)\nOutput tail:\n${n.outputTail || '(no output)'}`
+            )
+            .join('\n\n---\n\n');
+          history.push({ role: 'user', content: summaryMsg });
+        }
+
+        // Refresh system prompt so live permission mode, shell cwd, todos, or OPENMI.md changes take effect mid-turn
+        history[0] = { role: 'system', content: this.buildSystemPrompt(guard, turn.sessionId, mainAgentOnly) };
         history = sanitizeToolCallHistory(history);
         this.sessionMessages.set(turn.sessionId, history);
 
@@ -621,6 +996,7 @@ export class OpenmiAgentEngine {
           contextLimit,
           lastPromptTokens: tokenState.promptTokens,
           lastPromptChars: tokenState.promptChars,
+          todos: this.sessionTodos.get(turn.sessionId),
           summarize: summarizeOlder,
         });
         if (preflight.changed) {
@@ -649,6 +1025,8 @@ export class OpenmiAgentEngine {
             cloudClient: this.cloudClient,
             messages: history,
             reasoningEffort,
+            maxOutputTokens: maxOutput,
+            parallelToolCalls: true,
             ...(mainAgentTools
               ? {
                   toolsOverride: [...mainAgentTools, ...mcpTools],
@@ -727,6 +1105,7 @@ export class OpenmiAgentEngine {
           });
         } catch (err) {
           if (turn.abortController.signal.aborted || turn.finished) {
+            persistHistory();
             this.finishTurn(turn, 'cancelled');
             return;
           }
@@ -743,6 +1122,7 @@ export class OpenmiAgentEngine {
               lastPromptTokens: tokenState.promptTokens,
               lastPromptChars: tokenState.promptChars,
               forceSummary: true,
+              todos: this.sessionTodos.get(turn.sessionId),
               summarize: summarizeOlder,
             });
             if (forced.changed) {
@@ -788,7 +1168,6 @@ export class OpenmiAgentEngine {
           tokenState.promptChars = requestBaseChars;
         }
 
-        // Record assistant step in conversation history
         if (stepResult.toolCalls.length > 0) {
           history.push({
             role: 'assistant',
@@ -809,7 +1188,7 @@ export class OpenmiAgentEngine {
           });
         }
 
-        // No tool calls -> check auto-continuation / empty-response retry before completing
+        // No tool calls -> check auto-continuation / empty-response retry / error finish reasons
         if (stepResult.toolCalls.length === 0) {
           const reason = stepResult.finishReason.toLowerCase();
           const isLengthCutoff =
@@ -864,6 +1243,7 @@ export class OpenmiAgentEngine {
             const detail =
               stepResult.stopDetail ||
               `Exhausted ${MAX_CONTINUATIONS} automatic continuations (finish_reason="${stepResult.finishReason}")`;
+            persistHistory();
             this.finishTurn(
               turn,
               'error',
@@ -904,6 +1284,7 @@ export class OpenmiAgentEngine {
           }
 
           if (!stepResult.text.trim() && ranAnyTool) {
+            persistHistory();
             this.finishTurn(
               turn,
               'error',
@@ -923,18 +1304,20 @@ export class OpenmiAgentEngine {
           }
 
           if (isContentFilter) {
+            const detail =
+              stepResult.stopDetail ||
+              `Provider halted output with finish_reason="${stepResult.finishReason}"`;
+            persistHistory();
             this.finishTurn(
               turn,
-              'success',
-              undefined,
+              'error',
+              `Response halted by provider content filter (${stepResult.finishReason}).`,
               buildStopInfo({
                 reason: 'content_filter',
                 finishReason: stepResult.finishReason,
                 rawFinishReason: stepResult.rawFinishReason,
                 sawDone: stepResult.sawDone,
-                detail:
-                  stepResult.stopDetail ||
-                  `Provider halted output with finish_reason="${stepResult.finishReason}"`,
+                detail,
                 provider: stepResult.providerLabel || providerLabel,
               })
             );
@@ -942,18 +1325,20 @@ export class OpenmiAgentEngine {
           }
 
           if (!isNormalStop) {
+            const detail =
+              stepResult.stopDetail ||
+              `Provider ended step with non-standard finish_reason="${stepResult.finishReason}" and no tool calls`;
+            persistHistory();
             this.finishTurn(
               turn,
-              'success',
-              undefined,
+              'error',
+              `Provider stopped with non-standard finish_reason "${stepResult.finishReason}" without completing.`,
               buildStopInfo({
                 reason: 'unknown',
                 finishReason: stepResult.finishReason,
                 rawFinishReason: stepResult.rawFinishReason,
                 sawDone: stepResult.sawDone,
-                detail:
-                  stepResult.stopDetail ||
-                  `Provider ended step with finish_reason="${stepResult.finishReason}" and no tool calls`,
+                detail,
                 provider: stepResult.providerLabel || providerLabel,
               })
             );
@@ -989,10 +1374,15 @@ export class OpenmiAgentEngine {
                 ? 'Provider sent done without finish_reason and no tool calls'
                 : 'Stream ended without finish_reason and no tool calls';
 
+          persistHistory();
+          // If tools ran but the model never called task_complete even after nudges, mark as error/incomplete rather than silent success
+          const turnOutcome: 'success' | 'error' = ranAnyTool ? 'error' : 'success';
           this.finishTurn(
             turn,
-            'success',
-            undefined,
+            turnOutcome,
+            ranAnyTool
+              ? `Model stopped early after running tools without calling ${TASK_COMPLETE_TOOL_NAME}. Send a follow-up to continue if work remains.`
+              : undefined,
             buildStopInfo({
               reason: ranAnyTool ? 'no_tool_calls' : 'completed',
               finishReason: stepResult.finishReason,
@@ -1019,30 +1409,20 @@ export class OpenmiAgentEngine {
 
         let anyRegularToolFailed = false;
 
-        // Execute each requested non-completion tool call sequentially
-        for (const tc of regularToolCalls) {
-          if (turn.abortController.signal.aborted || turn.finished) {
-            this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
-            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
-            return;
-          }
-          await this.waitIfPaused(turn, history);
-          if (turn.abortController.signal.aborted || turn.finished) {
-            this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
-            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
-            return;
-          }
-
-          const itemId = `item_tool_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        // Helper to execute a single tool call (used both sequentially and in parallel read-only batches)
+        const executeSingleToolCall = async (tc: LlmToolCall): Promise<{ tc: LlmToolCall; toolRes: ToolExecutionResult }> => {
+          const itemId = `item_tool_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
           const target = String(
             tc.arguments.path ??
               tc.arguments.file_path ??
               tc.arguments.filePath ??
               tc.arguments.filename ??
+              tc.arguments.from ??
               tc.arguments.command ??
               tc.arguments.cmd ??
               tc.arguments.query ??
               tc.arguments.pattern ??
+              tc.arguments.question ??
               tc.arguments.url ??
               tc.name
           );
@@ -1064,13 +1444,23 @@ export class OpenmiAgentEngine {
           });
 
           const requestApproval = (req: {
-            action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool' | 'computer_use';
+            action:
+              | 'file_edit'
+              | 'file_delete'
+              | 'command'
+              | 'mcp_tool'
+              | 'computer_use'
+              | 'outside_workspace'
+              | 'question'
+              | 'plan_approval';
             target: string;
             reason: string;
             diff?: string;
-          }) => {
+            options?: string[];
+            allowFreeform?: boolean;
+          }): Promise<ApprovalResolution> => {
             if (turn.abortController.signal.aborted || turn.finished) {
-              return Promise.resolve<'approve' | 'reject'>('reject');
+              return Promise.resolve<ApprovalResolution>({ decision: 'reject' });
             }
             const requestId = `apr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
             const approvalEvent: ApprovalRequestEvent = {
@@ -1081,233 +1471,314 @@ export class OpenmiAgentEngine {
               target: req.target,
               reason: req.reason,
               diff: req.diff,
+              options: req.options,
+              allowFreeform: req.allowFreeform,
             };
-            return new Promise<'approve' | 'reject'>((resolve) => {
-              this.pendingApprovals.set(requestId, { request: approvalEvent, resolve });
+            return new Promise<ApprovalResolution>((resolve) => {
+              this.pendingApprovals.set(requestId, {
+                request: approvalEvent,
+                resolve: (decision, answer) => resolve({ decision, answer }),
+              });
               this.emitForTurn(turn, approvalEvent);
             });
           };
 
-          let toolRes: { ok: boolean; rejected?: boolean; output: string; summary: string };
+          let toolRes: ToolExecutionResult;
 
           if (tc.parseError) {
             toolRes = {
               ok: false,
               output: `Error: Invalid JSON arguments for tool "${tc.name}": ${tc.parseError}. Retry with valid JSON arguments.`,
-              summary: `Invalid arguments`,
+              summary: 'Invalid arguments',
             };
           } else {
             try {
-              const isBlockedAuxiliaryTool =
-                mainAgentOnly &&
-                (COMPUTER_USE_TOOL_ALIASES.has(tc.name) ||
-                  tc.name === 'spawn_agent' ||
-                  tc.name.startsWith('swarm_') ||
-                  tc.name.startsWith('mcp__openmi__swarm_'));
-              if (isBlockedAuxiliaryTool) {
+              const preHook = await runLifecycleHooks({
+                workspaceRoot: guard.root,
+                event: 'PreToolUse',
+                toolName: tc.name,
+                args: tc.arguments,
+              });
+              if (preHook.blocked) {
                 toolRes = {
                   ok: false,
                   rejected: true,
-                  output:
-                    'Swarm, subagents, and Computer-Use are disabled for this model (Main Agent only). Complete the task directly as the main agent.',
-                  summary: 'Main Agent only',
+                  output: `Blocked by PreToolUse hook: ${preHook.reason}`,
+                  summary: 'Blocked by hook',
                 };
-              } else if (COMPUTER_USE_TOOL_ALIASES.has(tc.name)) {
-                const cuCfg = this.getComputerUseConfig();
-                if (!cuCfg.enabled) {
+              } else {
+                const isBlockedAuxiliaryTool =
+                  mainAgentOnly &&
+                  (COMPUTER_USE_TOOL_ALIASES.has(tc.name) ||
+                    tc.name === 'spawn_agent' ||
+                    tc.name.startsWith('swarm_') ||
+                    tc.name.startsWith('mcp__openmi__swarm_'));
+
+                if (isBlockedAuxiliaryTool) {
                   toolRes = {
                     ok: false,
                     rejected: true,
                     output:
-                      'Computer-Use is currently disabled. Ask the user to enable Computer-Use in the Prompt Bar.',
-                    summary: 'Computer-Use disabled',
+                      'Swarm, subagents, and Computer-Use are disabled for this cloud model (Main Agent only). Complete the task directly as the main agent.',
+                    summary: 'Main Agent only',
                   };
-                } else {
-                  const goal = String(tc.arguments.goal ?? '').trim();
-                  if (!goal) {
-                    toolRes = {
-                      ok: false,
-                      output: 'Error: computer_use requires a non-empty "goal" string.',
-                      summary: 'Missing goal',
-                    };
-                  } else {
-                    const requestedDriver =
-                      tc.arguments.driver === 'browser' || tc.arguments.driver === 'os'
-                        ? tc.arguments.driver
-                        : typeof tc.arguments.url === 'string' && tc.arguments.url.trim()
-                          ? 'browser'
-                          : 'os';
-                    const initialUrl =
-                      typeof tc.arguments.url === 'string' && tc.arguments.url.trim()
-                        ? tc.arguments.url.trim()
-                        : undefined;
-                    const preferStructuredDom =
-                      typeof tc.arguments.prefer_structured_dom === 'boolean'
-                        ? tc.arguments.prefer_structured_dom
-                        : requestedDriver === 'browser';
-
-                    this.computerUseRunning = true;
-                    this.computerUseDriver = requestedDriver;
-                    this.computerUseLastError = undefined;
-                    this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
-
-                    try {
-                      let availableModels: string[] | undefined;
-                      if (source === 'cloud') {
-                        const liveCatalog = await this.cloudClient.getModels().catch(() => null);
-                        if (liveCatalog?.models?.length) {
-                          availableModels = liveCatalog.models.map((m) => m.id);
-                        }
-                      } else if (cfg.providers[providerId]?.models?.length) {
-                        availableModels = cfg.providers[providerId].models;
-                      }
-
-                      const cuRes = await this.computerUseHarness.run({
-                        goal,
-                        driverKind: requestedDriver,
-                        initialUrl,
-                        preferStructuredDom,
-                        availableModels,
-                        fallbackModel: model,
-                        config: cuCfg,
-                        signal: turn.abortController.signal,
-                        cloudClient: this.cloudClient,
-                        source,
-                        provider: source === 'byok' ? cfg.providers[providerId] : undefined,
-                        onActionEvent: (ev) => {
-                          if (ev.model) this.computerUseModel = ev.model;
-                          if (ev.driver) this.computerUseDriver = ev.driver;
-                          this.computerUseCallbacks?.onActionEvent?.(ev);
-                          this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
-                          const coordSuffix = ev.coords ? ` (${ev.coords.x}, ${ev.coords.y})` : '';
-                          this.emitForTurn(turn, {
-                            type: 'item/delta',
-                            sessionId: turn.sessionId,
-                            turnId: turn.turnId,
-                            itemId,
-                            chunk: `[${ev.status}] ${ev.action}: ${ev.target}${coordSuffix}\n`,
-                          });
-                        },
-                        onStatus: (msg, queueWait) => {
-                          this.emitForTurn(turn, {
-                            type: 'turn/status',
-                            sessionId: turn.sessionId,
-                            turnId: turn.turnId,
-                            message: msg,
-                            queueWait: queueWait ?? null,
-                          });
-                        },
-                        requestApproval: async (req) => {
-                          return requestApproval({
-                            action: 'computer_use',
-                            target: req.target,
-                            reason: req.reason,
-                          });
-                        },
-                      });
-
-                      if (!cuRes.ok && cuRes.status === 'error') {
-                        this.computerUseLastError = cuRes.summary;
-                      }
-
-                      toolRes = {
-                        ok: cuRes.ok || cuRes.status === 'needs_input',
-                        output: [
-                          `Computer-Use status: ${cuRes.status}`,
-                          `Driver: ${cuRes.driver} | Model: ${cuRes.model}`,
-                          `Steps: ${cuRes.steps} | Actions executed: ${cuRes.actionsExecuted}`,
-                          `Summary: ${cuRes.summary}`,
-                        ].join('\n'),
-                        summary: `${cuRes.status} (${cuRes.actionsExecuted} actions via ${cuRes.model})`,
-                      };
-                    } finally {
-                      this.computerUseRunning = false;
-                      this.computerUseDriver = null;
-                      this.computerUseModel = null;
-                      this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
-                    }
-                  }
-                }
-              } else if (this.mcpManager.isMcpTool(tc.name)) {
-                if (guard.permissionMode === 'read-only') {
-                  toolRes = {
-                    ok: false,
-                    rejected: true,
-                    output: `Blocked by PathGuard (read-only mode): cannot invoke MCP tool ${tc.name}. Ask the user to switch PathGuard mode to "ask" or "trusted" in the prompt bar.`,
-                    summary: `Blocked MCP tool (read-only)`,
-                  };
-                } else {
-                  let allowed = true;
-                  if (guard.permissionMode === 'ask') {
-                    const decision = await requestApproval({
-                      action: 'mcp_tool',
-                      target: `${tc.name}(${JSON.stringify(tc.arguments).slice(0, 120)})`,
-                      reason: `Invoke external MCP tool ${tc.name}`,
-                    });
-                    allowed = decision === 'approve';
-                  }
-
-                  if (!allowed) {
+                } else if (COMPUTER_USE_TOOL_ALIASES.has(tc.name)) {
+                  const cuCfg = this.getComputerUseConfig();
+                  if (!cuCfg.enabled) {
                     toolRes = {
                       ok: false,
                       rejected: true,
-                      output: `User rejected MCP tool call: ${tc.name}`,
-                      summary: `Rejected MCP tool`,
+                      output:
+                        'Computer-Use is currently disabled. Ask the user to enable Computer-Use in the Prompt Bar.',
+                      summary: 'Computer-Use disabled',
                     };
                   } else {
-                    toolRes = await this.mcpManager.executeMcpTool(
-                      tc.name,
-                      tc.arguments,
-                      turn.abortController.signal
-                    );
-                    if (toolRes.output) {
+                    const goal = String(tc.arguments.goal ?? '').trim();
+                    if (!goal) {
+                      toolRes = {
+                        ok: false,
+                        output: 'Error: computer_use requires a non-empty "goal" string.',
+                        summary: 'Missing goal',
+                      };
+                    } else {
+                      const requestedDriver =
+                        tc.arguments.driver === 'browser' || tc.arguments.driver === 'os'
+                          ? tc.arguments.driver
+                          : typeof tc.arguments.url === 'string' && tc.arguments.url.trim()
+                            ? 'browser'
+                            : 'os';
+                      const initialUrl =
+                        typeof tc.arguments.url === 'string' && tc.arguments.url.trim()
+                          ? tc.arguments.url.trim()
+                          : undefined;
+                      const preferStructuredDom =
+                        typeof tc.arguments.prefer_structured_dom === 'boolean'
+                          ? tc.arguments.prefer_structured_dom
+                          : requestedDriver === 'browser';
+
+                      this.computerUseRunning = true;
+                      this.computerUseDriver = requestedDriver;
+                      this.computerUseLastError = undefined;
+                      this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
+
+                      try {
+                        let availableModels: string[] | undefined;
+                        if (source === 'cloud') {
+                          const liveCatalog = await this.cloudClient.getModels().catch(() => null);
+                          if (liveCatalog?.models?.length) {
+                            availableModels = liveCatalog.models.map((m) => m.id);
+                          }
+                        } else if (cfg.providers[providerId]?.models?.length) {
+                          availableModels = cfg.providers[providerId].models;
+                        }
+
+                        const cuRes = await this.computerUseHarness.run({
+                          goal,
+                          driverKind: requestedDriver,
+                          initialUrl,
+                          preferStructuredDom,
+                          availableModels,
+                          fallbackModel: model,
+                          config: cuCfg,
+                          signal: turn.abortController.signal,
+                          cloudClient: this.cloudClient,
+                          source,
+                          provider: source === 'byok' ? cfg.providers[providerId] : undefined,
+                          onActionEvent: (ev) => {
+                            if (ev.model) this.computerUseModel = ev.model;
+                            if (ev.driver) this.computerUseDriver = ev.driver;
+                            this.computerUseCallbacks?.onActionEvent?.(ev);
+                            this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
+                            const coordSuffix = ev.coords ? ` (${ev.coords.x}, ${ev.coords.y})` : '';
+                            this.emitForTurn(turn, {
+                              type: 'item/delta',
+                              sessionId: turn.sessionId,
+                              turnId: turn.turnId,
+                              itemId,
+                              chunk: `[${ev.status}] ${ev.action}: ${ev.target}${coordSuffix}\n`,
+                            });
+                          },
+                          onStatus: (msg, queueWait) => {
+                            this.emitForTurn(turn, {
+                              type: 'turn/status',
+                              sessionId: turn.sessionId,
+                              turnId: turn.turnId,
+                              message: msg,
+                              queueWait: queueWait ?? null,
+                            });
+                          },
+                          requestApproval: async (req) => {
+                            const res = await requestApproval({
+                              action: 'computer_use',
+                              target: req.target,
+                              reason: req.reason,
+                            });
+                            return res.decision;
+                          },
+                        });
+
+                        if (!cuRes.ok && cuRes.status === 'error') {
+                          this.computerUseLastError = cuRes.summary;
+                        }
+
+                        toolRes = {
+                          ok: cuRes.ok || cuRes.status === 'needs_input',
+                          output: [
+                            `Computer-Use status: ${cuRes.status}`,
+                            `Driver: ${cuRes.driver} | Model: ${cuRes.model}`,
+                            `Steps: ${cuRes.steps} | Actions executed: ${cuRes.actionsExecuted}`,
+                            `Summary: ${cuRes.summary}`,
+                          ].join('\n'),
+                          summary: `${cuRes.status} (${cuRes.actionsExecuted} actions via ${cuRes.model})`,
+                        };
+                      } finally {
+                        this.computerUseRunning = false;
+                        this.computerUseDriver = null;
+                        this.computerUseModel = null;
+                        this.computerUseCallbacks?.onStatusChanged?.(this.getComputerUseStatus());
+                      }
+                    }
+                  }
+                } else if (this.mcpManager.isMcpTool(tc.name)) {
+                  const isReadOnlyMcp = this.mcpManager.isReadOnlyTool(tc.name);
+                  if ((guard.permissionMode === 'read-only' || guard.permissionMode === 'plan') && !isReadOnlyMcp) {
+                    toolRes = {
+                      ok: false,
+                      rejected: true,
+                      output: `Blocked by PathGuard (${guard.permissionMode} mode): cannot invoke mutating MCP tool ${tc.name}. Read-only MCP tools are allowed; ask the user to switch mode to "ask" or "trusted" for mutations.`,
+                      summary: `Blocked MCP tool (${guard.permissionMode})`,
+                    };
+                  } else {
+                    let allowed = true;
+                    if (guard.permissionMode === 'ask' && !isReadOnlyMcp) {
+                      const decision = await requestApproval({
+                        action: 'mcp_tool',
+                        target: `${tc.name}(${JSON.stringify(tc.arguments).slice(0, 120)})`,
+                        reason: `Invoke external MCP tool ${tc.name}`,
+                      });
+                      allowed = decision.decision === 'approve';
+                    }
+
+                    if (!allowed) {
+                      toolRes = {
+                        ok: false,
+                        rejected: true,
+                        output: `User rejected MCP tool call: ${tc.name}`,
+                        summary: 'Rejected MCP tool',
+                      };
+                    } else {
+                      toolRes = await this.mcpManager.executeMcpTool(
+                        tc.name,
+                        tc.arguments,
+                        turn.abortController.signal
+                      );
+                      if (toolRes.output) {
+                        this.emitForTurn(turn, {
+                          type: 'item/delta',
+                          sessionId: turn.sessionId,
+                          turnId: turn.turnId,
+                          itemId,
+                          chunk: toolRes.output.slice(0, 4000),
+                        });
+                      }
+                    }
+                  }
+                } else {
+                  toolRes = await executeTool(tc.name, tc.arguments, {
+                    sessionId: turn.sessionId,
+                    turnId: turn.turnId,
+                    itemId,
+                    guard,
+                    checkpoints: this.checkpoints,
+                    signal: turn.abortController.signal,
+                    onDelta: (chunk) => {
                       this.emitForTurn(turn, {
                         type: 'item/delta',
                         sessionId: turn.sessionId,
                         turnId: turn.turnId,
                         itemId,
-                        chunk: toolRes.output.slice(0, 4000),
+                        chunk,
                       });
-                    }
-                  }
+                    },
+                    onDiffProposed: (payload) => {
+                      modifiedAnyFile = true;
+                      this.emitForTurn(turn, {
+                        type: 'diff/proposed',
+                        sessionId: turn.sessionId,
+                        turnId: turn.turnId,
+                        itemId,
+                        ...payload,
+                      });
+                    },
+                    onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
+                      this.emitForTurn(turn, {
+                        type: 'checkpoint/saved',
+                        sessionId: turn.sessionId,
+                        checkpointId,
+                        timestamp,
+                        summary,
+                        files,
+                      });
+                    },
+                    requestApproval,
+                    getTodos: () => this.sessionTodos.get(turn.sessionId) ?? [],
+                    setTodos: (todos) => {
+                      this.sessionTodos.set(turn.sessionId, todos);
+                      this.emitForTurn(turn, {
+                        type: 'todo/updated',
+                        sessionId: turn.sessionId,
+                        turnId: turn.turnId,
+                        todos,
+                        timestamp: new Date().toISOString(),
+                      });
+                    },
+                    onBackgroundTaskComplete: (notice) => {
+                      const list = this.pendingBgNotices.get(turn.sessionId) ?? [];
+                      list.push(notice);
+                      this.pendingBgNotices.set(turn.sessionId, list);
+                      this.emitForTurn(turn, {
+                        type: 'turn/status',
+                        sessionId: turn.sessionId,
+                        turnId: turn.turnId,
+                        message: `Background task ${notice.taskId} finished (exit ${notice.exitCode})`,
+                      });
+                    },
+                    spawnSubagent: (sub) =>
+                      this.runSubagent({
+                        turn,
+                        guard,
+                        source,
+                        providerId,
+                        provider,
+                        model,
+                        reasoningEffort,
+                        contextLimit,
+                        maxOutput,
+                        role: sub.role,
+                        prompt: sub.prompt,
+                        maxSteps: sub.maxSteps ?? 12,
+                        depth: 0,
+                        onDelta: (chunk) => {
+                          this.emitForTurn(turn, {
+                            type: 'item/delta',
+                            sessionId: turn.sessionId,
+                            turnId: turn.turnId,
+                            itemId,
+                            chunk,
+                          });
+                        },
+                        requestApproval,
+                      }),
+                  });
                 }
-              } else {
-                toolRes = await executeTool(tc.name, tc.arguments, {
-                  sessionId: turn.sessionId,
-                  turnId: turn.turnId,
-                  itemId,
-                  guard,
-                  checkpoints: this.checkpoints,
-                  signal: turn.abortController.signal,
-                  onDelta: (chunk) => {
-                    this.emitForTurn(turn, {
-                      type: 'item/delta',
-                      sessionId: turn.sessionId,
-                      turnId: turn.turnId,
-                      itemId,
-                      chunk,
-                    });
-                  },
-                  onDiffProposed: (payload) => {
-                    this.emitForTurn(turn, {
-                      type: 'diff/proposed',
-                      sessionId: turn.sessionId,
-                      turnId: turn.turnId,
-                      itemId,
-                      ...payload,
-                    });
-                  },
-                  onCheckpointSaved: (checkpointId, timestamp, summary, files) => {
-                    this.emitForTurn(turn, {
-                      type: 'checkpoint/saved',
-                      sessionId: turn.sessionId,
-                      checkpointId,
-                      timestamp,
-                      summary,
-                      files,
-                    });
-                  },
-                  requestApproval,
+
+                await runLifecycleHooks({
+                  workspaceRoot: guard.root,
+                  event: 'PostToolUse',
+                  toolName: tc.name,
+                  args: tc.arguments,
+                  resultSummary: toolRes.summary,
+                  ok: toolRes.ok,
                 });
               }
             } catch (toolErr) {
@@ -1317,7 +1788,7 @@ export class OpenmiAgentEngine {
                 ok: false,
                 ...(isPathGuardBlock ? { rejected: true } : {}),
                 output: `Error executing ${tc.name}: ${msg}`,
-                summary: isPathGuardBlock ? `Blocked by PathGuard` : `${tc.name} failed`,
+                summary: isPathGuardBlock ? 'Blocked by PathGuard' : `${tc.name} failed`,
               };
             }
           }
@@ -1329,42 +1800,82 @@ export class OpenmiAgentEngine {
             itemId,
             status: toolRes.rejected ? 'rejected' : toolRes.ok ? 'done' : 'error',
             summary: toolRes.summary,
-            output: toolRes.output.slice(0, 4000),
+            output: toolRes.output.slice(0, 8000),
           });
 
-          let toolContent = capOutput(toolRes.output, CURRENT_TURN_TOOL_RESULT_CAP);
+          return { tc, toolRes };
+        };
 
-          // Loop detection matching Openmi-Android (LOOP_DETECTION_THRESHOLD = 3)
-          if (isToolFailure(toolRes)) {
-            anyRegularToolFailed = true;
-            const sig = buildFailureSignature(tc.name, tc.arguments, toolRes.output);
-            if (sig === lastFailSignature) {
-              consecutiveFailCount++;
-            } else {
-              lastFailSignature = sig;
-              consecutiveFailCount = 1;
-            }
-            if (consecutiveFailCount === LOOP_DETECTION_THRESHOLD) {
-              toolContent += `\n\n[System notice: '${tc.name}' has failed ${LOOP_DETECTION_THRESHOLD} times in a row with the exact same arguments and error. Stop repeating it — inspect the error details carefully, verify file paths/contents/tools, and change your strategy.]`;
-            }
-          } else {
-            lastFailSignature = null;
-            consecutiveFailCount = 0;
+        // Partition regularToolCalls into consecutive parallel read-only batches vs sequential mutating calls
+        let tcIdx = 0;
+        while (tcIdx < regularToolCalls.length) {
+          if (turn.abortController.signal.aborted || turn.finished) {
+            persistHistory();
+            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
+            return;
+          }
+          await this.waitIfPaused(turn, history);
+          if (turn.abortController.signal.aborted || turn.finished) {
+            persistHistory();
+            this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
+            return;
           }
 
-          history.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            name: tc.name,
-            content: toolContent,
-          });
+          let batchResults: Array<{ tc: LlmToolCall; toolRes: ToolExecutionResult }>;
+          if (this.isParallelSafeToolCall(regularToolCalls[tcIdx])) {
+            const parallelBatch: LlmToolCall[] = [];
+            while (
+              tcIdx < regularToolCalls.length &&
+              this.isParallelSafeToolCall(regularToolCalls[tcIdx]) &&
+              parallelBatch.length < 8
+            ) {
+              parallelBatch.push(regularToolCalls[tcIdx]);
+              tcIdx++;
+            }
+            batchResults = await Promise.all(parallelBatch.map((tc) => executeSingleToolCall(tc)));
+          } else {
+            const single = await executeSingleToolCall(regularToolCalls[tcIdx]);
+            tcIdx++;
+            batchResults = [single];
+          }
+
+          for (const { tc, toolRes } of batchResults) {
+            let toolContent = capOutput(toolRes.output, adaptiveBudgets.currentTurnCap);
+
+            if (isToolFailure(toolRes)) {
+              anyRegularToolFailed = true;
+              const sig = buildFailureSignature(tc.name, tc.arguments, toolRes.output);
+              if (sig === lastFailSignature) {
+                consecutiveFailCount++;
+              } else {
+                lastFailSignature = sig;
+                consecutiveFailCount = 1;
+              }
+              if (consecutiveFailCount === LOOP_DETECTION_THRESHOLD) {
+                toolContent += `\n\n[System notice: '${tc.name}' has failed ${LOOP_DETECTION_THRESHOLD} times in a row with the exact same arguments and error. Stop repeating it — inspect the error details carefully, verify file paths/contents/tools, and change your strategy.]`;
+              }
+            } else {
+              lastFailSignature = null;
+              consecutiveFailCount = 0;
+            }
+
+            history.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.name,
+              content: toolContent,
+            });
+          }
 
           if (turn.abortController.signal.aborted || turn.finished) {
-            this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
+            persistHistory();
             this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
             return;
           }
         }
+
+        // Persist full wire history after every completed tool batch
+        persistHistory();
 
         if (completionCalls.length > 0) {
           const invalidCall = completionCalls.find((tc) => Boolean(tc.parseError));
@@ -1388,8 +1899,7 @@ export class OpenmiAgentEngine {
                 role: 'tool',
                 tool_call_id: tc.id,
                 name: tc.name,
-                content:
-                  `Cannot end the turn yet because another tool call in this step failed. Inspect the error, resolve it, and call ${TASK_COMPLETE_TOOL_NAME} once finished.`,
+                content: `Cannot end the turn yet because another tool call in this step failed. Inspect the error, resolve it, and call ${TASK_COMPLETE_TOOL_NAME} once finished.`,
               });
             }
             continue;
@@ -1402,18 +1912,40 @@ export class OpenmiAgentEngine {
               : 'completed';
           const completionStatus: TaskCompletionStatus =
             rawStatus === 'needs_input' || rawStatus === 'blocked' ? rawStatus : 'completed';
+
+          // Check for unfinished todos once before accepting status="completed"
+          const activeTodos = this.sessionTodos.get(turn.sessionId) ?? [];
+          const unfinishedTodos = activeTodos.filter((t) => t.status === 'pending' || t.status === 'in_progress');
+          if (completionStatus === 'completed' && unfinishedTodos.length > 0 && todoCheckNudges < 1) {
+            todoCheckNudges++;
+            const openList = unfinishedTodos.map((t) => `- (${t.id}) [${t.status}] ${t.content}`).join('\n');
+            for (const tc of completionCalls) {
+              history.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.name,
+                content: `Hold on: you still have ${unfinishedTodos.length} unfinished item(s) in your todo checklist:\n${openList}\nFinish them or update their status with todo_write before calling ${TASK_COMPLETE_TOOL_NAME}.`,
+              });
+            }
+            continue;
+          }
+
           const summary =
             typeof finalCall.arguments.summary === 'string' ? finalCall.arguments.summary.trim() : '';
+          const gitSummary = modifiedAnyFile ? this.collectModifiedSummary(guard.root) : '';
+          const completionNote = gitSummary
+            ? `Task marked ${completionStatus}.\nWorkspace git status:\n${gitSummary}`
+            : `Task marked ${completionStatus}.`;
 
           for (const tc of completionCalls) {
             history.push({
               role: 'tool',
               tool_call_id: tc.id,
               name: tc.name,
-              content: `Task marked ${completionStatus}.`,
+              content: completionNote,
             });
           }
-          this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
+          persistHistory();
 
           if (summary && !stepResult.text.trim() && !lastStepHadAssistantText) {
             const summaryItemId = `item_msg_${Date.now()}_${iteration}_complete`;
@@ -1442,6 +1974,13 @@ export class OpenmiAgentEngine {
             });
           }
 
+          await runLifecycleHooks({
+            workspaceRoot: guard.root,
+            event: 'OnTurnComplete',
+            resultSummary: completionStatus,
+            ok: completionStatus === 'completed',
+          });
+
           this.finishTurn(
             turn,
             'success',
@@ -1460,7 +1999,7 @@ export class OpenmiAgentEngine {
         }
       }
     } catch (err) {
-      this.sessionMessages.set(turn.sessionId, sanitizeToolCallHistory(history));
+      persistHistory();
       if (turn.abortController.signal.aborted || turn.finished) {
         this.finishTurn(turn, 'cancelled', undefined, buildStopInfo({ reason: 'cancelled' }));
         return;
@@ -1476,6 +2015,12 @@ export class OpenmiAgentEngine {
           detail: message,
         })
       );
+    }
+  }
+
+  resetSessionShell(sessionId: string): void {
+    if (this.guard) {
+      resetSessionShellState(sessionId, this.guard.root);
     }
   }
 

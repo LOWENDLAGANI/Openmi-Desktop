@@ -2,6 +2,13 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { McpServerConfig } from './types';
 import type { ToolDefinition } from './tools';
 
+export interface McpToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface McpToolMeta {
   fullName: string;
   serverId: string;
@@ -9,6 +16,7 @@ export interface McpToolMeta {
   toolName: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
 }
 
 export interface McpServerStatus {
@@ -100,6 +108,7 @@ class McpStdioClient {
           name?: string;
           description?: string;
           inputSchema?: Record<string, unknown>;
+          annotations?: McpToolAnnotations;
         }>;
       };
 
@@ -109,6 +118,15 @@ class McpStdioClient {
         .map((t) => {
           const toolName = String(t.name);
           const safeTool = toolName.replace(/[^a-zA-Z0-9_]/g, '_');
+          const rawAnn = t.annotations && typeof t.annotations === 'object' ? t.annotations : undefined;
+          const annotations: McpToolAnnotations | undefined = rawAnn
+            ? {
+                ...(typeof rawAnn.readOnlyHint === 'boolean' ? { readOnlyHint: rawAnn.readOnlyHint } : {}),
+                ...(typeof rawAnn.destructiveHint === 'boolean' ? { destructiveHint: rawAnn.destructiveHint } : {}),
+                ...(typeof rawAnn.idempotentHint === 'boolean' ? { idempotentHint: rawAnn.idempotentHint } : {}),
+                ...(typeof rawAnn.openWorldHint === 'boolean' ? { openWorldHint: rawAnn.openWorldHint } : {}),
+              }
+            : undefined;
           return {
             fullName: `mcp__${safeServerId}__${safeTool}`,
             serverId: this.config.id,
@@ -119,6 +137,7 @@ class McpStdioClient {
               t.inputSchema && typeof t.inputSchema === 'object'
                 ? t.inputSchema
                 : { type: 'object', properties: {} },
+            ...(annotations ? { annotations } : {}),
           };
         });
 
@@ -359,6 +378,29 @@ export class McpManager {
 
   isMcpTool(name: string): boolean {
     return name.startsWith('mcp__');
+  }
+
+  getToolMeta(fullName: string): McpToolMeta | null {
+    for (const client of this.clients.values()) {
+      const found = client.tools.find((t) => t.fullName === fullName);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  /**
+   * Returns true if the MCP server explicitly declared `readOnlyHint: true`
+   * (or clearly non-destructive read-only tool name heuristics when annotations are absent
+   * and destructiveHint is not true).
+   */
+  isReadOnlyTool(fullName: string): boolean {
+    const meta = this.getToolMeta(fullName);
+    if (!meta) return false;
+    if (meta.annotations?.readOnlyHint === true) return true;
+    if (meta.annotations?.readOnlyHint === false || meta.annotations?.destructiveHint === true) {
+      return false;
+    }
+    return /^(get|list|read|search|find|query|describe|inspect|fetch|view|check|show)[_-]/i.test(meta.toolName);
   }
 
   async executeMcpTool(

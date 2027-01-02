@@ -4,12 +4,21 @@ import path from 'node:path';
 import type { AgentEvent, SessionRecord, SessionSummary } from './agent/types';
 import { SecretBox } from './cryptoBox';
 
+import type { LlmMessage } from './agent/llm';
+
 interface SessionMetaLine {
   type: 'session/meta';
   sessionId: string;
   title: string;
   workspacePath: string;
   createdAt: string;
+}
+
+interface SessionWireLine {
+  type: 'session/wire';
+  sessionId: string;
+  messages: LlmMessage[];
+  timestamp: string;
 }
 
 const DEFAULT_FLUSH_INTERVAL_MS = 250;
@@ -28,11 +37,13 @@ export interface SessionStoreOptions {
 }
 
 /**
- * Local encrypted JSONL session persistence in %APPDATA%/Openmi/sessions/*.jsonl.
+ * Local encrypted JSONL session persistence in userData/sessions/*.jsonl.
  * - All newly written lines are encrypted at rest with AES-256-GCM (DEK wrapped by Electron safeStorage).
  * - Legacy plaintext JSONL files remain readable for seamless upgrades.
  * - Streaming `item/delta` events are coalesced in memory and flushed in batches to avoid
  *   word-by-word synchronous disk writes during long responses.
+ * - Full LLM wire history (`session/wire`) is also persisted encrypted so reopening a chat
+ *   after restart preserves real tool calls and tool outputs instead of lossy summaries.
  */
 export class SessionStore {
   public readonly sessionsDir: string;
@@ -53,15 +64,53 @@ export class SessionStore {
     return path.join(this.sessionsDir, `${safe}.jsonl`);
   }
 
-  private encodeLine(payload: SessionMetaLine | AgentEvent): string {
+  private wireFilePath(sessionId: string): string {
+    const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return path.join(this.sessionsDir, `${safe}.wire.enc`);
+  }
+
+  private encodeLine(payload: SessionMetaLine | SessionWireLine | AgentEvent): string {
     return `${this.secretBox.encryptLine(JSON.stringify(payload))}\n`;
   }
 
-  private decodeLine(rawLine: string): (SessionMetaLine | AgentEvent) | null {
+  private decodeLine(rawLine: string): (SessionMetaLine | SessionWireLine | AgentEvent) | null {
     const plain = this.secretBox.decryptLine(rawLine);
     if (!plain) return null;
     try {
-      return JSON.parse(plain) as SessionMetaLine | AgentEvent;
+      return JSON.parse(plain) as SessionMetaLine | SessionWireLine | AgentEvent;
+    } catch {
+      return null;
+    }
+  }
+
+  saveWireHistory(sessionId: string, messages: LlmMessage[]): void {
+    try {
+      const payload: SessionWireLine = {
+        type: 'session/wire',
+        sessionId,
+        messages,
+        timestamp: new Date().toISOString(),
+      };
+      const encrypted = this.secretBox.encryptLine(JSON.stringify(payload));
+      fs.writeFileSync(this.wireFilePath(sessionId), encrypted, { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      // Non-fatal persistence failure
+    }
+  }
+
+  loadWireHistory(sessionId: string): LlmMessage[] | null {
+    const fp = this.wireFilePath(sessionId);
+    if (!fs.existsSync(fp)) return null;
+    try {
+      const raw = fs.readFileSync(fp, 'utf8').trim();
+      if (!raw) return null;
+      const plain = this.secretBox.decryptLine(raw);
+      if (!plain) return null;
+      const parsed = JSON.parse(plain) as SessionWireLine;
+      if (parsed?.type === 'session/wire' && Array.isArray(parsed.messages)) {
+        return parsed.messages;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -212,6 +261,9 @@ export class SessionStore {
         updatedAt = createdAt;
         continue;
       }
+      if (parsed.type === 'session/wire') {
+        continue;
+      }
       events.push(parsed);
       if (parsed.type === 'turn/started') {
         if (title === 'New Session' || title === 'Untitled Session') {
@@ -252,6 +304,10 @@ export class SessionStore {
     if (fs.existsSync(fp)) {
       fs.unlinkSync(fp);
     }
+    const wfp = this.wireFilePath(sessionId);
+    if (fs.existsSync(wfp)) {
+      fs.unlinkSync(wfp);
+    }
   }
 
   private readSummary(fp: string): SessionSummary | null {
@@ -277,6 +333,9 @@ export class SessionStore {
           title = parsed.title || title;
           workspacePath = parsed.workspacePath || workspacePath;
           createdAt = parsed.createdAt || createdAt;
+          continue;
+        }
+        if (parsed.type === 'session/wire') {
           continue;
         }
         eventCount++;

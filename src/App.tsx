@@ -272,9 +272,11 @@ export default function App() {
                           onJumpToSession={() =>
                             void openmi.selectSession(openmi.pendingApproval!.sessionId)
                           }
-                          onRespond={(d) => void openmi.respondApproval(d)}
+                          onRespond={(d, answer) => void openmi.respondApproval(d, answer)}
                           onApproveAndTrust={
-                            openmi.pendingApproval.action === 'computer_use'
+                            openmi.pendingApproval.action === 'computer_use' ||
+                            openmi.pendingApproval.action === 'question' ||
+                            openmi.pendingApproval.action === 'outside_workspace'
                               ? undefined
                               : () => void openmi.approveAndTrust()
                           }

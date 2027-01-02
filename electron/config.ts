@@ -15,7 +15,7 @@ import {
 import { SecretBox, type SafeStorageLike } from './cryptoBox';
 import { DEFAULT_COMPUTER_USE_CONFIG } from './computer-use/types';
 
-export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
+export const DEFAULT_PROVIDERS: Record<string, ByokProviderConfig> = {
   openai: {
     id: 'openai',
     name: 'OpenAI',
@@ -23,7 +23,8 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     apiKey: '',
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4.1',
-    models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'o4-mini'],
+    models: ['gpt-5', 'gpt-4.1', 'gpt-4.1-mini', 'o4-mini', 'o3'],
+    apiFormat: 'openai',
   },
   anthropic: {
     id: 'anthropic',
@@ -32,7 +33,8 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     apiKey: '',
     baseUrl: 'https://api.anthropic.com/v1',
     defaultModel: 'claude-sonnet-4-20250514',
-    models: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022'],
+    models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022'],
+    apiFormat: 'anthropic',
   },
   gemini: {
     id: 'gemini',
@@ -40,8 +42,9 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     enabled: false,
     apiKey: '',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-3.8-flash',
-    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-helium'],
+    defaultModel: 'gemini-2.5-pro',
+    models: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    apiFormat: 'openai',
   },
   openrouter: {
     id: 'openrouter',
@@ -51,6 +54,7 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'anthropic/claude-sonnet-4',
     models: ['anthropic/claude-sonnet-4', 'openai/gpt-4.1', 'google/gemini-2.5-pro', 'deepseek/deepseek-r1'],
+    apiFormat: 'openai',
   },
   groq: {
     id: 'groq',
@@ -59,7 +63,8 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     apiKey: '',
     baseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'openai/gpt-oss-120b',
-    models: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+    models: ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'],
+    apiFormat: 'openai',
   },
   deepseek: {
     id: 'deepseek',
@@ -69,6 +74,7 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     models: ['deepseek-chat', 'deepseek-reasoner'],
+    apiFormat: 'openai',
   },
   ollama: {
     id: 'ollama',
@@ -78,6 +84,7 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     baseUrl: 'http://127.0.0.1:11434/v1',
     defaultModel: 'qwen2.5-coder:14b',
     models: ['qwen2.5-coder:14b', 'llama3.3:latest', 'deepseek-r1:14b'],
+    apiFormat: 'openai',
   },
   custom: {
     id: 'custom',
@@ -87,6 +94,7 @@ export const DEFAULT_PROVIDERS: Record<ByokProviderId, ByokProviderConfig> = {
     baseUrl: '',
     defaultModel: '',
     models: [],
+    apiFormat: 'openai',
   },
 };
 
@@ -143,11 +151,8 @@ export class ConfigStore {
         if (appSection.active_source === 'cloud' || appSection.active_source === 'byok') {
           base.activeSource = appSection.active_source;
         }
-        if (
-          typeof appSection.active_provider === 'string' &&
-          PROVIDER_IDS.includes(appSection.active_provider as ByokProviderId)
-        ) {
-          base.activeProvider = appSection.active_provider as ByokProviderId;
+        if (typeof appSection.active_provider === 'string' && appSection.active_provider.trim()) {
+          base.activeProvider = appSection.active_provider.trim();
         }
         if (typeof appSection.active_model === 'string' && appSection.active_model.trim()) {
           base.activeModel = appSection.active_model.trim();
@@ -157,6 +162,7 @@ export class ConfigStore {
         }
         if (
           appSection.default_permission_mode === 'read-only' ||
+          appSection.default_permission_mode === 'plan' ||
           appSection.default_permission_mode === 'ask' ||
           appSection.default_permission_mode === 'trusted'
         ) {
@@ -172,9 +178,23 @@ export class ConfigStore {
         }
 
         const providersSection = (parsed.providers ?? {}) as Record<string, Record<string, unknown>>;
-        for (const id of PROVIDER_IDS) {
+        const allProviderIds = new Set<string>([
+          ...PROVIDER_IDS,
+          ...Object.keys(providersSection),
+          ...Object.keys(encryptedKeys),
+        ]);
+        for (const id of allProviderIds) {
           const entry = providersSection[id];
-          const def = base.providers[id];
+          const def: ByokProviderConfig = base.providers[id] ?? {
+            id,
+            name: typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : id,
+            enabled: false,
+            apiKey: '',
+            baseUrl: '',
+            defaultModel: '',
+            models: [],
+            apiFormat: 'openai',
+          };
           const legacyKey =
             entry && typeof entry.api_key === 'string' ? entry.api_key.trim() : '';
           if (legacyKey && id !== 'ollama') {
@@ -182,15 +202,24 @@ export class ConfigStore {
           }
           const resolvedKey =
             encryptedKeys[id] !== undefined
-              ? encryptedKeys[id]
+              ? encryptedKeys[id]!
               : legacyKey || def.apiKey;
 
           if (!entry || typeof entry !== 'object') {
             base.providers[id] = { ...def, apiKey: resolvedKey };
             continue;
           }
+          const ctxMap: Record<string, number> = {};
+          if (entry.model_context_windows && typeof entry.model_context_windows === 'object') {
+            for (const [mk, mv] of Object.entries(entry.model_context_windows as Record<string, unknown>)) {
+              if (typeof mv === 'number' && Number.isFinite(mv) && mv > 0) {
+                ctxMap[mk] = Math.floor(mv);
+              }
+            }
+          }
           base.providers[id] = {
             ...def,
+            name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : def.name,
             enabled: typeof entry.enabled === 'boolean' ? entry.enabled : def.enabled,
             apiKey: resolvedKey,
             baseUrl:
@@ -204,6 +233,8 @@ export class ConfigStore {
             models: Array.isArray(entry.models)
               ? entry.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
               : def.models,
+            apiFormat: entry.api_format === 'anthropic' ? 'anthropic' : def.apiFormat ?? 'openai',
+            ...(Object.keys(ctxMap).length > 0 ? { modelContextWindows: ctxMap } : {}),
           };
         }
 
@@ -288,23 +319,21 @@ export class ConfigStore {
         }
         base.computerUse = cu;
       } catch {
-        // Fall back to default config with any decrypted keys still applied
-        for (const id of PROVIDER_IDS) {
-          if (encryptedKeys[id] !== undefined) {
-            base.providers[id].apiKey = encryptedKeys[id];
+        for (const [id, key] of Object.entries(encryptedKeys)) {
+          if (base.providers[id] && key !== undefined) {
+            base.providers[id].apiKey = key;
           }
         }
         return base;
       }
     } else {
-      for (const id of PROVIDER_IDS) {
-        if (encryptedKeys[id] !== undefined) {
-          base.providers[id].apiKey = encryptedKeys[id];
+      for (const [id, key] of Object.entries(encryptedKeys)) {
+        if (base.providers[id] && key !== undefined) {
+          base.providers[id].apiKey = key;
         }
       }
     }
 
-    // Automatically migrate any legacy plaintext API keys out of config.toml into encrypted storage
     if (foundLegacyPlaintextKey) {
       try {
         this.save(base);
@@ -319,19 +348,26 @@ export class ConfigStore {
   save(config: OpenmiConfig): OpenmiConfig {
     fs.mkdirSync(this.configDir, { recursive: true });
 
-    const keysToEncrypt: Partial<Record<ByokProviderId, string>> = {};
+    const keysToEncrypt: Record<string, string> = {};
     const providersDoc: Record<string, Record<string, unknown>> = {};
-    for (const id of PROVIDER_IDS) {
+    const allIds = new Set<string>([...PROVIDER_IDS, ...Object.keys(config.providers ?? {})]);
+    for (const id of allIds) {
       const p = config.providers[id] ?? DEFAULT_PROVIDERS[id];
+      if (!p) continue;
       if (p.apiKey && id !== 'ollama') {
         keysToEncrypt[id] = p.apiKey;
       }
       providersDoc[id] = {
+        name: p.name ?? id,
         enabled: Boolean(p.enabled),
         // Never write plaintext BYOK API keys into config.toml
         base_url: p.baseUrl ?? '',
         default_model: p.defaultModel ?? '',
         models: Array.isArray(p.models) ? p.models : [],
+        ...(p.apiFormat && p.apiFormat !== 'openai' ? { api_format: p.apiFormat } : {}),
+        ...(p.modelContextWindows && Object.keys(p.modelContextWindows).length > 0
+          ? { model_context_windows: p.modelContextWindows }
+          : {}),
       };
     }
 
@@ -440,7 +476,7 @@ export class ConfigStore {
 
   // --- Encrypted BYOK Provider API Keys ---
 
-  private loadEncryptedProviderKeys(): Partial<Record<ByokProviderId, string>> {
+  private loadEncryptedProviderKeys(): Record<string, string> {
     if (!fs.existsSync(this.providerKeysPath)) return {};
     try {
       const raw = fs.readFileSync(this.providerKeysPath, 'utf8').trim();
@@ -448,10 +484,10 @@ export class ConfigStore {
       const decrypted = this.secretBox.decryptSecret(raw);
       if (!decrypted) return {};
       const parsed = JSON.parse(decrypted) as Record<string, unknown>;
-      const out: Partial<Record<ByokProviderId, string>> = {};
-      for (const id of PROVIDER_IDS) {
-        if (typeof parsed[id] === 'string') {
-          out[id] = parsed[id];
+      const out: Record<string, string> = {};
+      for (const [id, val] of Object.entries(parsed)) {
+        if (typeof val === 'string') {
+          out[id] = val;
         }
       }
       return out;
@@ -460,7 +496,7 @@ export class ConfigStore {
     }
   }
 
-  private saveEncryptedProviderKeys(keys: Partial<Record<ByokProviderId, string>>): void {
+  private saveEncryptedProviderKeys(keys: Record<string, string>): void {
     const encrypted = this.secretBox.encryptSecret(JSON.stringify(keys));
     fs.writeFileSync(this.providerKeysPath, encrypted, { encoding: 'utf8', mode: 0o600 });
   }

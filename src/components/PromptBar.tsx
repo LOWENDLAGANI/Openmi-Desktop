@@ -80,7 +80,13 @@ const MODES: Array<{
   {
     id: 'read-only',
     label: 'Read-only',
-    description: 'Inspect code without modifying files or running commands',
+    description: 'Inspect code without modifying files or running commands (read-only MCP allowed)',
+    icon: Shield,
+  },
+  {
+    id: 'plan',
+    label: 'Plan',
+    description: 'Research & design a plan first; edits blocked, shell commands require approval',
     icon: Shield,
   },
   {

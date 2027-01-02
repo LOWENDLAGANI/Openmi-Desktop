@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowDown,
+  Bot,
   Brain,
   Check,
   CheckCircle2,
@@ -13,7 +14,9 @@ import {
   FileText,
   FileX2,
   FolderOpen,
+  HelpCircle,
   Info,
+  ListTodo,
   Loader2,
   MousePointerClick,
   PauseCircle,
@@ -300,13 +303,16 @@ const ItemCard: React.FC<{ item: FeedItem }> = ({ item }) => {
     );
   }
 
-  const iconMap = {
+  const iconMap: Record<Exclude<FeedItem['itemType'], 'thought' | 'assistant'>, React.ReactNode> = {
     file_read: <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
     file_edit: <FilePenLine className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
     file_delete: <FileX2 className="w-3.5 h-3.5 text-[var(--status-danger-text)] shrink-0" />,
     command: <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
     mcp_tool: <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />,
     computer_use: <MousePointerClick className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />,
+    subagent: <Bot className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />,
+    todo: <ListTodo className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />,
+    question: <HelpCircle className="w-3.5 h-3.5 text-[var(--status-warning-text)] shrink-0" />,
   };
 
   const timeoutSec = item.timeoutMs && item.timeoutMs > 0 ? Math.round(item.timeoutMs / 1000) : null;

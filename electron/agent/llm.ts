@@ -517,6 +517,7 @@ export async function streamLlmStep(options: {
   retryDelayUnitMs?: number;
   maxTransientRetries?: number;
   persistentRetry?: boolean;
+  maxOutputTokens?: number;
 }): Promise<StreamTurnResult> {
   const allTools: ToolDefinition[] =
     options.includeTools === false
@@ -561,23 +562,19 @@ export async function streamLlmStep(options: {
     throw new Error(`Provider "${provider.name}" is missing an API key. Add it in Settings → Local BYOK.`);
   }
 
-  if (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com')) {
-    const textOnlyMessages: LlmMessage[] = options.messages.map((m) => ({
-      ...m,
-      content:
-        typeof m.content === 'string'
-          ? m.content
-          : m.content
-              .map((part) => (part.type === 'text' ? part.text : '[Screenshot attached]'))
-              .join('\n'),
-    }));
-    return streamAnthropic(provider, options.model, textOnlyMessages, allTools, options.callbacks, {
+  const isAnthropic =
+    provider.apiFormat === 'anthropic' ||
+    (provider.id === 'anthropic' && provider.baseUrl.includes('anthropic.com'));
+
+  if (isAnthropic) {
+    return streamAnthropic(provider, options.model, options.messages, allTools, options.callbacks, {
       reasoningEffort,
       idleTimeoutMs,
       headersTimeoutMs,
       retryDelayUnitMs,
       maxTransientRetries,
       persistentRetry,
+      maxOutputTokens: options.maxOutputTokens,
     });
   }
   return streamOpenAiCompatible(provider, options.model, options.messages, allTools, options.callbacks, {
@@ -1519,7 +1516,32 @@ async function streamOpenAiCompatible(
   throw new DOMException('Aborted', 'AbortError');
 }
 
-export function buildAnthropicMessages(messages: LlmMessage[]): Array<Record<string, unknown>> {
+function toAnthropicContentBlocks(content: string | LlmContentPart[]): Array<Record<string, unknown>> {
+  if (typeof content === 'string') {
+    return content ? [{ type: 'text', text: content }] : [];
+  }
+  const blocks: Array<Record<string, unknown>> = [];
+  for (const part of content) {
+    if (part.type === 'text') {
+      if (part.text) blocks.push({ type: 'text', text: part.text });
+    } else if (part.type === 'image_url') {
+      const m = part.image_url.url.match(/^data:([^;]+);base64,(.+)$/);
+      if (m) {
+        blocks.push({
+          type: 'image',
+          source: { type: 'base64', media_type: m[1], data: m[2] },
+        });
+      } else {
+        blocks.push({ type: 'text', text: `[Image URL: ${part.image_url.url}]` });
+      }
+    }
+  }
+  return blocks;
+}
+
+export function buildAnthropicMessages(
+  messages: Array<LlmMessage | MultimodalLlmMessage>
+): Array<Record<string, unknown>> {
   const anthropicMessages: Array<Record<string, unknown>> = [];
 
   const pushUserBlock = (block: Record<string, unknown>) => {
@@ -1542,11 +1564,10 @@ export function buildAnthropicMessages(messages: LlmMessage[]): Array<Record<str
       pushUserBlock({
         type: 'tool_result',
         tool_use_id: m.tool_call_id ?? 'tool_0',
-        content: m.content,
+        content: typeof m.content === 'string' ? m.content : toAnthropicContentBlocks(m.content),
       });
     } else if (m.role === 'assistant' && m.tool_calls?.length) {
-      const blocks: Array<Record<string, unknown>> = [];
-      if (m.content) blocks.push({ type: 'text', text: m.content });
+      const blocks: Array<Record<string, unknown>> = toAnthropicContentBlocks(m.content);
       for (const tc of m.tool_calls) {
         blocks.push({
           type: 'tool_use',
@@ -1558,13 +1579,22 @@ export function buildAnthropicMessages(messages: LlmMessage[]): Array<Record<str
       anthropicMessages.push({ role: 'assistant', content: blocks });
     } else if (m.role === 'user') {
       const prev = anthropicMessages[anthropicMessages.length - 1];
-      if (prev && prev.role === 'user') {
-        pushUserBlock({ type: 'text', text: m.content });
+      if (typeof m.content === 'string') {
+        if (prev && prev.role === 'user') {
+          pushUserBlock({ type: 'text', text: m.content });
+        } else {
+          anthropicMessages.push({ role: 'user', content: m.content });
+        }
       } else {
-        anthropicMessages.push({ role: 'user', content: m.content });
+        for (const blk of toAnthropicContentBlocks(m.content)) {
+          pushUserBlock(blk);
+        }
       }
     } else {
-      anthropicMessages.push({ role: m.role, content: m.content });
+      anthropicMessages.push({
+        role: m.role,
+        content: typeof m.content === 'string' ? m.content : toAnthropicContentBlocks(m.content),
+      });
     }
   }
 
@@ -1578,7 +1608,7 @@ export function buildAnthropicMessages(messages: LlmMessage[]): Array<Record<str
 async function streamAnthropic(
   provider: ByokProviderConfig,
   model: string,
-  messages: LlmMessage[],
+  messages: Array<LlmMessage | MultimodalLlmMessage>,
   tools: ToolDefinition[],
   callbacks: StreamCallbacks,
   opts: {
@@ -1588,6 +1618,7 @@ async function streamAnthropic(
     retryDelayUnitMs: number;
     maxTransientRetries: number;
     persistentRetry: boolean;
+    maxOutputTokens?: number;
   }
 ): Promise<StreamTurnResult> {
   const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/messages`;
@@ -1598,7 +1629,14 @@ async function streamAnthropic(
   };
   const systemMsg = messages
     .filter((m) => m.role === 'system')
-    .map((m) => m.content)
+    .map((m) =>
+      typeof m.content === 'string'
+        ? m.content
+        : m.content
+            .filter((p) => p.type === 'text')
+            .map((p) => (p as { type: 'text'; text: string }).text)
+            .join('\n')
+    )
     .join('\n\n');
 
   const anthropicMessages = buildAnthropicMessages(messages);
@@ -1615,7 +1653,11 @@ async function streamAnthropic(
         : opts.reasoningEffort === 'high'
           ? 16384
           : null;
-  const maxTokens = thinkingBudgetTokens ? Math.max(8192, thinkingBudgetTokens + 8192) : 8192;
+  const baseMaxOut =
+    opts.maxOutputTokens && opts.maxOutputTokens > 0
+      ? Math.min(opts.maxOutputTokens, 64_000)
+      : 16_384;
+  const maxTokens = thinkingBudgetTokens ? Math.max(baseMaxOut, thinkingBudgetTokens + 8192) : baseMaxOut;
 
   let transientAttempt = 0;
 

@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   ApprovalRequestEvent,
   ByokProviderId,
+  CatalogProvider,
   CheckpointRecord,
   CloudCredits,
   CloudModelsResponse,
@@ -64,8 +65,9 @@ export interface OpenmiBridge {
   resumeTurn: (sessionId: string, instruction?: string) => Promise<boolean>;
   cancelTurn: (sessionId?: string) => Promise<boolean>;
   getActiveTurn: () => Promise<{ sessionId: string; turnId: string; paused: boolean } | null>;
-  respondApproval: (requestId: string, decision: 'approve' | 'reject') => Promise<boolean>;
+  respondApproval: (requestId: string, decision: 'approve' | 'reject', answer?: string) => Promise<boolean>;
   getPendingApprovals: () => Promise<ApprovalRequestEvent[]>;
+  catalogGetProviders: (forceRefresh?: boolean) => Promise<CatalogProvider[]>;
 
   // Checkpoints (/undo)
   listCheckpoints: (sessionId: string) => Promise<CheckpointRecord[]>;
@@ -146,6 +148,7 @@ export interface OpenmiBridge {
   onUpdaterStateChanged: (listener: (state: UpdaterState) => void) => () => void;
   onComputerUseAction: (listener: (event: ComputerUseActionEvent) => void) => () => void;
   onComputerUseStatusChanged: (listener: (status: ComputerUseStatus) => void) => () => void;
+  onWorkspaceChanged: (listener: (workspace: WorkspaceInfo) => void) => () => void;
 }
 
 const api: OpenmiBridge = {
@@ -167,9 +170,10 @@ const api: OpenmiBridge = {
     ipcRenderer.invoke('turn/resume', { sessionId, instruction }),
   cancelTurn: (sessionId) => ipcRenderer.invoke('turn/cancel', { sessionId }),
   getActiveTurn: () => ipcRenderer.invoke('turn/active'),
-  respondApproval: (requestId, decision) =>
-    ipcRenderer.invoke('approval/respond', { requestId, decision }),
+  respondApproval: (requestId, decision, answer) =>
+    ipcRenderer.invoke('approval/respond', { requestId, decision, answer }),
   getPendingApprovals: () => ipcRenderer.invoke('approval/pending'),
+  catalogGetProviders: (forceRefresh) => ipcRenderer.invoke('catalog/providers', forceRefresh),
 
   listCheckpoints: (sessionId) => ipcRenderer.invoke('checkpoint/list', { sessionId }),
   undoCheckpoint: (sessionId, checkpointId) =>
@@ -274,6 +278,14 @@ const api: OpenmiBridge = {
     ipcRenderer.on('openmi:computer-use-status', wrapped);
     return () => {
       ipcRenderer.removeListener('openmi:computer-use-status', wrapped);
+    };
+  },
+
+  onWorkspaceChanged: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: WorkspaceInfo) => listener(payload);
+    ipcRenderer.on('openmi:workspace-changed', wrapped);
+    return () => {
+      ipcRenderer.removeListener('openmi:workspace-changed', wrapped);
     };
   },
 };

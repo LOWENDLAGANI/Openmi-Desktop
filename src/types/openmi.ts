@@ -11,6 +11,8 @@ import type {
   ApprovalRequestEvent,
   ByokProviderConfig,
   ByokProviderId,
+  CatalogModel,
+  CatalogProvider,
   CheckpointRecord,
   CloudCredits,
   CloudModel,
@@ -28,6 +30,7 @@ import type {
   RemoteControlConfig,
   SessionRecord,
   SessionSummary,
+  TodoItem,
   TurnStopInfo,
   TurnStopReason,
   WorkspaceInfo,
@@ -38,13 +41,14 @@ import type { RemotePairingPayload, RemoteStatus } from '../../electron/remote/t
 import type { GitHubReleaseInfo, UpdaterState, UpdaterStatus } from '../../electron/updater';
 
 export { REASONING_EFFORT_OPTIONS, getReasoningEffortOption, normalizeReasoningEffort };
-
 export type {
   ActionItemType,
   AgentEvent,
   ApprovalRequestEvent,
   ByokProviderConfig,
   ByokProviderId,
+  CatalogModel,
+  CatalogProvider,
   CheckpointRecord,
   CloudAuthState,
   CloudAuthUpdateEvent,
@@ -70,6 +74,7 @@ export type {
   RemoteStatus,
   SessionRecord,
   SessionSummary,
+  TodoItem,
   TurnStopInfo,
   TurnStopReason,
   UpdaterState,

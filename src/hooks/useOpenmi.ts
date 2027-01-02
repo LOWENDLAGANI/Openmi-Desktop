@@ -431,6 +431,11 @@ export function useOpenmi() {
       }
     });
 
+    const unsubscribeWorkspaceChanged = window.openmi.onWorkspaceChanged((nextWs) => {
+      setWorkspace(nextWs);
+      showToast(`Opened workspace ${nextWs.name}`);
+    });
+
     let lastEscMs = 0;
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -453,6 +458,7 @@ export function useOpenmi() {
       unsubscribeUpdater();
       unsubscribeComputerUseStatus();
       unsubscribeComputerUseAction();
+      unsubscribeWorkspaceChanged();
       window.removeEventListener('keydown', onGlobalKeyDown);
     };
   }, [refreshCheckpoints, refreshCloudData, refreshSessions, showToast]);
@@ -704,11 +710,11 @@ export function useOpenmi() {
   }, []);
 
   const respondApproval = useCallback(
-    async (decision: 'approve' | 'reject') => {
+    async (decision: 'approve' | 'reject', answer?: string) => {
       if (!pendingApproval) return;
       const reqId = pendingApproval.requestId;
       setPendingApprovals((prev) => prev.filter((r) => r.requestId !== reqId));
-      await window.openmi.respondApproval(reqId, decision);
+      await window.openmi.respondApproval(reqId, decision, answer);
     },
     [pendingApproval]
   );

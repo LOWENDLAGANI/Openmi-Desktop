@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { CheckpointManager } from './agent/checkpoints';
 import { OpenmiAgentEngine } from './agent/engine';
 import { McpManager } from './agent/mcp';
+import { ModelCatalogService } from './agent/modelCatalog';
 import type {
   AgentEvent,
   ByokProviderId,
@@ -242,13 +243,17 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'approval/respond',
-    (_e, params: { requestId: string; decision: 'approve' | 'reject' }) => {
-      return agentEngine.respondApproval(params.requestId, params.decision);
+    (_e, params: { requestId: string; decision: 'approve' | 'reject'; answer?: string }) => {
+      return agentEngine.respondApproval(params.requestId, params.decision, params.answer);
     }
   );
 
   ipcMain.handle('approval/pending', () => {
     return agentEngine.getPendingApprovals();
+  });
+
+  ipcMain.handle('catalog/providers', (_e, forceRefresh?: boolean) => {
+    return agentEngine.getModelCatalog().getProviders(Boolean(forceRefresh));
   });
 
   // --- Exact-Byte /undo Checkpoints ---
@@ -453,7 +458,10 @@ app.on('second-instance', (_event, argv) => {
   const folder = getLaunchWorkspaceArg(argv);
   if (folder && agentEngine) {
     try {
-      agentEngine.openWorkspace(folder);
+      const ws = agentEngine.openWorkspace(folder);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('openmi:workspace-changed', ws);
+      }
     } catch {
       // Ignore
     }
@@ -474,6 +482,8 @@ app.whenReady().then(() => {
   sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
   checkpoints = new CheckpointManager(userDataDir);
   mcpManager = new McpManager();
+  const modelCatalog = new ModelCatalogService(userDataDir);
+  void modelCatalog.getProviders(false).catch(() => {});
   agentEngine = new OpenmiAgentEngine(
     configStore,
     cloudClient,
@@ -492,7 +502,8 @@ app.whenReady().then(() => {
           mainWindow.webContents.send('openmi:computer-use-status', status);
         }
       },
-    }
+    },
+    modelCatalog
   );
   agentEngine.registerComputerUseKillSwitch();
 

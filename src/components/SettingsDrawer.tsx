@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   ByokProviderId,
+  CatalogProvider,
   CloudAuthState,
   CloudCredits,
   CloudProviderInfo,
@@ -69,6 +70,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [tab, setTab] = useState<'cloud' | 'byok' | 'mcp'>('byok');
   const [draft, setDraft] = useState<OpenmiConfig | null>(config);
   const [selectedProvider, setSelectedProvider] = useState<ByokProviderId>('openai');
+  const [catalogProviders, setCatalogProviders] = useState<CatalogProvider[]>([]);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(false);
 
   // Cloud auth form state
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'quick'>('signin');
@@ -104,6 +108,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         .mcpGetStatus()
         .then(setMcpStatuses)
         .catch(() => undefined);
+      setCatalogLoading(true);
+      window.openmi
+        .catalogGetProviders(false)
+        .then(setCatalogProviders)
+        .catch(() => undefined)
+        .finally(() => setCatalogLoading(false));
     }
   }, [config, open]);
 
@@ -427,6 +437,94 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <>
               <div className="text-[11px] font-mono-code text-[var(--text-faint)] bg-[var(--bg-app)] border border-[var(--border-subtle)] rounded-lg px-3 py-2">
                 Stored locally in: {draft.configPath}
+              </div>
+
+              {/* models.dev 200+ Provider Discovery */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    Discover providers & models via models.dev ({catalogProviders.length} available)
+                  </div>
+                  <button
+                    type="button"
+                    disabled={catalogLoading}
+                    onClick={() => {
+                      setCatalogLoading(true);
+                      window.openmi
+                        .catalogGetProviders(true)
+                        .then((list) => {
+                          setCatalogProviders(list);
+                          onToast(`Loaded ${list.length} providers from models.dev`);
+                        })
+                        .catch(() => onToast('Failed to refresh models.dev catalog'))
+                        .finally(() => setCatalogLoading(false));
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${catalogLoading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="Search 200+ providers (e.g. mistral, xai, fireworks, together, perplexity)..."
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                />
+                {catalogSearch.trim().length > 0 && (
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {catalogProviders
+                      .filter((cp) => {
+                        const q = catalogSearch.trim().toLowerCase();
+                        return cp.name.toLowerCase().includes(q) || cp.id.toLowerCase().includes(q);
+                      })
+                      .slice(0, 12)
+                      .map((cp) => (
+                        <button
+                          key={cp.id}
+                          type="button"
+                          onClick={() => {
+                            const existing = draft.providers[cp.id];
+                            const modelIds = cp.models.slice(0, 25).map((m) => m.id);
+                            const ctxWindows: Record<string, number> = {};
+                            const maxOutputs: Record<string, number> = {};
+                            for (const m of cp.models.slice(0, 25)) {
+                              ctxWindows[m.id] = m.contextWindow;
+                              maxOutputs[m.id] = m.maxOutput;
+                            }
+                            setDraft({
+                              ...draft,
+                              providers: {
+                                ...draft.providers,
+                                [cp.id]: {
+                                  id: cp.id,
+                                  name: cp.name,
+                                  enabled: existing?.enabled ?? true,
+                                  apiKey: existing?.apiKey ?? '',
+                                  baseUrl: existing?.baseUrl || cp.apiUrl,
+                                  defaultModel: existing?.defaultModel || modelIds[0] || '',
+                                  models: modelIds.length > 0 ? modelIds : existing?.models ?? [],
+                                  apiFormat: cp.apiFormat,
+                                  modelContextWindows: ctxWindows,
+                                  modelMaxOutputs: maxOutputs,
+                                },
+                              },
+                            });
+                            setSelectedProvider(cp.id);
+                            setCatalogSearch('');
+                            onToast(`Imported ${cp.name} (${cp.models.length} models)`);
+                          }}
+                          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-subtle)]"
+                        >
+                          <span className="font-medium text-[var(--text-primary)]">{cp.name}</span>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            {cp.models.length} models · Add
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
 
               {/* Provider Pills */}

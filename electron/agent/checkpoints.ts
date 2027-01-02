@@ -51,8 +51,29 @@ export class CheckpointManager {
     const entries: CheckpointFileEntry[] = [];
     const relativePaths: string[] = [];
 
-    for (let i = 0; i < files.length; i++) {
-      const { absolutePath, relativePath } = guard.resolveInside(files[i].targetPath);
+    const expandedFiles: Array<{ targetPath: string; changeType: 'created' | 'modified' | 'deleted' }> = [];
+    for (const item of files) {
+      const { absolutePath, relativePath } = guard.resolveInside(item.targetPath);
+      if (item.changeType === 'deleted' && fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()) {
+        const collectDirFiles = (dir: string) => {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              collectDirFiles(full);
+            } else if (entry.isFile()) {
+              const rel = path.relative(guard.root, full).replace(/\\/g, '/');
+              expandedFiles.push({ targetPath: rel, changeType: 'deleted' });
+            }
+          }
+        };
+        collectDirFiles(absolutePath);
+      } else {
+        expandedFiles.push({ targetPath: relativePath, changeType: item.changeType });
+      }
+    }
+
+    for (let i = 0; i < expandedFiles.length; i++) {
+      const { absolutePath, relativePath } = guard.resolveInside(expandedFiles[i].targetPath);
       const existed = fs.existsSync(absolutePath) && fs.statSync(absolutePath).isFile();
       let blobName: string | undefined;
 
@@ -62,7 +83,7 @@ export class CheckpointManager {
         fs.writeFileSync(path.join(blobsDir, blobName), rawBytes);
       }
 
-      const changeType = !existed ? 'created' : files[i].changeType;
+      const changeType = !existed ? 'created' : expandedFiles[i].changeType;
       snapshots.push({ relativePath, existed, changeType, blobName });
       entries.push({ relativePath, changeType });
       relativePaths.push(relativePath);

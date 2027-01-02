@@ -1,15 +1,14 @@
 # Openmi Desktop
 
-A local-first Windows desktop AI coding agent built with Electron, React, TypeScript, Vite, and Tailwind CSS.
+A cross-platform desktop AI coding agent for **Windows, macOS, and Linux**, built with Electron, React, TypeScript, Vite, and Tailwind CSS.
 
 ## Features
 - **Self-Contained Agent Runtime:** Runs directly inside Electron's Node main process—no external CLI binary required.
-- **Native Workspace Picker & `PathGuard` Sandbox:** Lock file operations to a local project directory, auto-load `OPENMI.md` / `AGENTS.md`, and toggle `read-only`, `ask`, or `trusted` mode in the top bar.
-- **Live Action Feed & Mid-Run Takeover:** Real-time streaming of reasoning, file reads/edits/deletes, shell commands, inline unified diff cards, and a **Pause / Take Over** button to redirect runs mid-flight.
-- **Exact-Byte `/undo` Checkpoints:** Captures exact file bytes before every mutation so you can restore any file without touching Git.
-- **Local JSONL Session History:** Automatically appends every turn and checkpoint to `%APPDATA%\Openmi\sessions\*.jsonl`.
-- **Local BYOK & Openmi Cloud:** Configure OpenAI, Anthropic, Gemini, OpenRouter, Groq, DeepSeek, Ollama, and MCP servers in `~/.openmi/config.toml`, or sign in to Openmi Cloud (`openmi.space`) for managed models, token wallet balance, and synced BYOK keys.
-- **Windows NSIS Installer:** Packages to a Windows `.exe` installer with optional **"Open with Openmi"** File Explorer context menu integration.
+- **Full Repo Toolset:** Async ripgrep-backed regex `grep` / `search_files`, `glob`, 2000-line / 50 KB `read_file` (UTF-8, UTF-16, images, PDFs), ambiguity-safe `edit_file`, multi-file `apply_patch`, `append_file`, `move_file`, recursive `delete_file`, `web_search`, `web_fetch`, persistent `todo_write`/`todo_read`, `ask_user`, `memory_*`, `load_skill`, lifecycle hooks, `spawn_agent` subagents, and `swarm_run_workers`.
+- **Persistent & Interactive Shell:** Persists working directory (`cd`) and exported environment variables across `run_command` calls, uses a rolling head+tail output buffer so long build/test logs keep their tail, auto-backgrounds long commands with completion notifications, and supports interactive stdin via `send_task_input`.
+- **Workspace Permissions & External-Path Approval:** Choose `read-only` (allows read-only MCP tools), `plan` (blocks edits and prompts on commands), `ask`, or `trusted`, auto-discover root and nested `OPENMI.md` / `AGENTS.md` / `CLAUDE.md`, and approve outside-workspace file access when needed.
+- **Exact-Byte `/undo` Checkpoints & Encrypted Wire History:** Captures exact file bytes (including recursive directory deletes) before mutations and persists encrypted wire conversation history so reopened chats retain real tool calls and outputs.
+- **200+ Local BYOK Providers (`models.dev`) & Optional Openmi Cloud:** Connect directly from your machine to 200+ providers discovered via `models.dev` (OpenAI, Anthropic, Gemini, OpenRouter, Groq, DeepSeek, Ollama, and custom endpoints—requests go directly from your machine to your provider with encrypted local keys), or optionally sign in to Openmi Cloud (`openmi.space`) for managed models and synced credits (note: cloud-selected models route requests through Openmi Cloud).
 
 ## Development
 
@@ -18,14 +17,16 @@ pnpm install
 pnpm dev
 ```
 
-## Build & Windows Installer
+## Build & Installers
 
 ```bash
 # Typecheck + build renderer and Electron main process
 pnpm build
 
-# Package Windows NSIS .exe installer (output in release/)
-pnpm dist:win
+# Package platform installers (output in release/)
+pnpm dist:win    # Windows NSIS (x64 / arm64)
+pnpm dist:mac    # macOS DMG & ZIP (arm64 / x64)
+pnpm dist:linux  # Linux AppImage & DEB (x64 / arm64)
 ```
 
 ---

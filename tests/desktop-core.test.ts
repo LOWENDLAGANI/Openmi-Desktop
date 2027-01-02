@@ -1817,14 +1817,14 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
     };
 
     const { completed: stopEv } = await runScenario('tool_then_stop', 'ses_stop_1');
-    assert.equal(stopEv.status, 'success');
+    assert.equal(stopEv.status, 'error');
     assert.equal(stopEv.stopInfo?.reason, 'no_tool_calls');
     assert.equal(stopEv.stopInfo?.rawFinishReason, 'stop');
     assert.equal(stopEv.stopInfo?.sawDone, true);
     assert.equal(stopEv.stopInfo?.steps, 4);
     assert.equal(stopEv.stopInfo?.toolCalls, 1);
     assert.equal(stopEv.stopInfo?.completionNudges, 2);
-    assert.equal(stopEv.stopInfo?.provider, 'Custom OpenAI-Compatible');
+    assert.equal(stopEv.stopInfo?.provider, 'MockProvider');
 
     assert.match(
       TASK_COMPLETE_TOOL_NAME,
@@ -1868,7 +1868,7 @@ test('OpenmiAgentEngine: surfaces stopInfo for no-tool-call stop, malformed_func
     assert.equal(malformedEv.stopInfo?.steps, 2);
 
     const { completed: filterEv } = await runScenario('content_filter', 'ses_stop_3');
-    assert.equal(filterEv.status, 'success');
+    assert.equal(filterEv.status, 'error');
     assert.equal(filterEv.stopInfo?.reason, 'content_filter');
     assert.equal(filterEv.stopInfo?.finishReason, 'content_filter');
 

@@ -4,7 +4,7 @@ import type {
   ComputerUseStatus,
 } from '../computer-use/types';
 
-export type PermissionMode = 'read-only' | 'ask' | 'trusted';
+export type PermissionMode = 'read-only' | 'plan' | 'ask' | 'trusted';
 
 export type ActionItemType =
   | 'thought'
@@ -14,7 +14,17 @@ export type ActionItemType =
   | 'file_delete'
   | 'command'
   | 'mcp_tool'
-  | 'computer_use';
+  | 'computer_use'
+  | 'subagent'
+  | 'todo'
+  | 'question';
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
+  priority?: 'high' | 'medium' | 'low';
+}
 
 export interface WorkspaceInfo {
   path: string;
@@ -45,10 +55,20 @@ export interface ApprovalRequestEvent {
   type: 'approval/request';
   sessionId: string;
   requestId: string;
-  action: 'file_edit' | 'file_delete' | 'command' | 'mcp_tool' | 'computer_use';
+  action:
+    | 'file_edit'
+    | 'file_delete'
+    | 'command'
+    | 'mcp_tool'
+    | 'computer_use'
+    | 'outside_workspace'
+    | 'question'
+    | 'plan_approval';
   target: string;
   reason: string;
   diff?: string;
+  options?: string[];
+  allowFreeform?: boolean;
 }
 
 export type { ComputerUseActionEvent, ComputerUseConfig, ComputerUseStatus };
@@ -137,6 +157,14 @@ export type AgentEvent =
       sessionId: string;
       requestId: string;
       decision: 'approve' | 'reject';
+      answer?: string;
+    }
+  | {
+      type: 'todo/updated';
+      sessionId: string;
+      turnId?: string;
+      todos: TodoItem[];
+      timestamp: string;
     }
   | {
       type: 'checkpoint/saved';
@@ -194,7 +222,7 @@ export interface QueueWaitInfo {
   isEstimatedPosition: boolean;
 }
 
-export type ByokProviderId =
+export type BuiltInByokProviderId =
   | 'openai'
   | 'anthropic'
   | 'gemini'
@@ -204,6 +232,8 @@ export type ByokProviderId =
   | 'ollama'
   | 'custom';
 
+export type ByokProviderId = BuiltInByokProviderId | (string & {});
+
 export interface ByokProviderConfig {
   id: ByokProviderId;
   name: string;
@@ -212,6 +242,29 @@ export interface ByokProviderConfig {
   baseUrl: string;
   defaultModel: string;
   models: string[];
+  apiFormat?: 'openai' | 'anthropic';
+  modelContextWindows?: Record<string, number>;
+  modelMaxOutputs?: Record<string, number>;
+}
+
+export interface CatalogModel {
+  id: string;
+  name: string;
+  providerId: string;
+  contextWindow: number;
+  maxOutput: number;
+  reasoning?: boolean;
+  toolCall?: boolean;
+  vision?: boolean;
+}
+
+export interface CatalogProvider {
+  id: string;
+  name: string;
+  apiUrl: string;
+  apiFormat: 'openai' | 'anthropic';
+  envVars: string[];
+  models: CatalogModel[];
 }
 
 export interface McpServerConfig {
