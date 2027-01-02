@@ -563,6 +563,7 @@ export class OpenmiAgentEngine {
     let totalContinuations = 0;
     let totalEmptyRetries = 0;
     let totalCompletionNudges = 0;
+    let totalTokens = 0;
     let ranAnyTool = false;
     let lastStepHadAssistantText = false;
     let lastFailSignature: string | null = null;
@@ -578,6 +579,7 @@ export class OpenmiAgentEngine {
       continuations: totalContinuations,
       emptyRetries: totalEmptyRetries,
       ...(totalCompletionNudges > 0 ? { completionNudges: totalCompletionNudges } : {}),
+      ...(totalTokens > 0 ? { tokensTotal: totalTokens } : {}),
       provider: providerLabel,
       ...overrides,
     });
@@ -778,6 +780,9 @@ export class OpenmiAgentEngine {
         }
 
         overflowRetried = false;
+        if (stepResult.promptTokens != null || stepResult.completionTokens != null) {
+          totalTokens += (stepResult.promptTokens ?? 0) + (stepResult.completionTokens ?? 0);
+        }
         if (stepResult.promptTokens != null) {
           tokenState.promptTokens = stepResult.promptTokens;
           tokenState.promptChars = requestBaseChars;

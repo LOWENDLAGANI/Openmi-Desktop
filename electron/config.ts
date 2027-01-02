@@ -167,6 +167,9 @@ export class ConfigStore {
             .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
             .slice(0, 12);
         }
+        if (typeof appSection.telemetry_enabled === 'boolean') {
+          base.telemetryEnabled = appSection.telemetry_enabled;
+        }
 
         const providersSection = (parsed.providers ?? {}) as Record<string, Record<string, unknown>>;
         for (const id of PROVIDER_IDS) {
@@ -357,6 +360,7 @@ export class ConfigStore {
         reasoning_effort: normalizeReasoningEffort(config.reasoningEffort),
         default_permission_mode: config.defaultPermissionMode,
         recent_workspaces: config.recentWorkspaces.slice(0, 12),
+        telemetry_enabled: config.telemetryEnabled !== false,
       },
       providers: providersDoc,
       mcp: {
@@ -388,7 +392,7 @@ export class ConfigStore {
       '# Openmi Desktop configuration (~/.openmi/config.toml)\n' +
       '# Local BYOK API keys are stored encrypted in app data, never in plaintext here.\n\n';
     fs.writeFileSync(this.configPath, header + stringifyToml(doc), { encoding: 'utf8', mode: 0o600 });
-    return { ...config, computerUse: cuCfg, configPath: this.configPath };
+    return { ...config, telemetryEnabled: config.telemetryEnabled !== false, computerUse: cuCfg, configPath: this.configPath };
   }
 
   addRecentWorkspace(workspacePath: string): OpenmiConfig {
@@ -429,6 +433,7 @@ export class ConfigStore {
         allowMcpControl: false,
       },
       computerUse: { ...DEFAULT_COMPUTER_USE_CONFIG },
+      telemetryEnabled: true,
       configPath: this.configPath,
     };
   }

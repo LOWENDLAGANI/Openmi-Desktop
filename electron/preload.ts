@@ -124,6 +124,20 @@ export interface OpenmiBridge {
   computerUseUpdateConfig: (patch: Partial<ComputerUseConfig>) => Promise<ComputerUseStatus>;
   computerUseEmergencyStop: () => Promise<ComputerUseStatus>;
 
+  // Usage Analytics (respects telemetryEnabled opt-out)
+  trackEvent: (
+    event: string,
+    data?: {
+      feature?: string;
+      outcome?: string;
+      modelId?: string;
+      modelTier?: string;
+      modelSource?: string;
+      byokProvider?: string;
+      props?: Record<string, string | number | boolean>;
+    }
+  ) => Promise<void>;
+
   // Streaming Events
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void;
   onCloudAuthUpdated: (listener: (event: CloudAuthUpdateEvent) => void) => () => void;
@@ -201,6 +215,8 @@ const api: OpenmiBridge = {
   computerUseGetStatus: () => ipcRenderer.invoke('computerUse/getStatus'),
   computerUseUpdateConfig: (patch) => ipcRenderer.invoke('computerUse/updateConfig', patch),
   computerUseEmergencyStop: () => ipcRenderer.invoke('computerUse/emergencyStop'),
+
+  trackEvent: (event, data) => ipcRenderer.invoke('telemetry/track', { event, data }),
 
   onAgentEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: AgentEvent) => listener(payload);

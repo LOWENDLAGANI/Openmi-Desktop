@@ -353,6 +353,40 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
             </div>
 
+            {/* Usage Analytics Opt-Out Toggle */}
+            <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">Usage Analytics</div>
+                <div className="text-[10.5px] text-[var(--text-faint)] leading-snug">
+                  Active presence, model tier &amp; BYOK provider slug. Never prompts, code, or API keys.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.telemetryEnabled !== false}
+                onClick={() => {
+                  const nextEnabled = draft.telemetryEnabled === false;
+                  const next: OpenmiConfig = { ...draft, telemetryEnabled: nextEnabled };
+                  setDraft(next);
+                  void onSaveConfig(next).then(() => {
+                    onToast(nextEnabled ? 'Usage analytics enabled' : 'Usage analytics turned off');
+                  });
+                }}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  draft.telemetryEnabled !== false
+                    ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)]'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[var(--bg-elevated)] shadow-xs transition-transform ${
+                    draft.telemetryEnabled !== false ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
             {/* Tabs */}
             <div className="px-4 pt-2.5 pb-2 flex items-center gap-1.5 border-b border-[var(--border-subtle)] shrink-0">
               {[

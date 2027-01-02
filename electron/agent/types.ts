@@ -80,6 +80,7 @@ export interface TurnStopInfo {
   continuations: number;
   emptyRetries: number;
   completionNudges?: number;
+  tokensTotal?: number;
   provider?: string;
 }
 
@@ -303,6 +304,7 @@ export interface OpenmiConfig {
   mcpServers: McpServerConfig[];
   remote: RemoteControlConfig;
   computerUse?: ComputerUseConfig;
+  telemetryEnabled?: boolean;
   configPath: string;
 }
 

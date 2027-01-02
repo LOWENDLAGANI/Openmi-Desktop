@@ -18,6 +18,7 @@ import { ConfigStore } from './config';
 import { sanitizeDesktopErrorMessage } from './errorMessages';
 import { RemoteControlServer } from './remote/server';
 import { SessionStore } from './sessions';
+import { DesktopTelemetry, type DesktopTrackPayload } from './telemetry';
 import { OpenmiDesktopUpdater } from './updater';
 
 let mainWindow: BrowserWindow | null = null;
@@ -29,6 +30,7 @@ let mcpManager: McpManager;
 let agentEngine: OpenmiAgentEngine;
 let remoteServer: RemoteControlServer;
 let desktopUpdater: OpenmiDesktopUpdater;
+let telemetry: DesktopTelemetry;
 
 // Register openmi:// custom URL protocol for Google & GitHub OAuth PKCE callbacks
 if (process.defaultApp && process.argv.length >= 2) {
@@ -55,6 +57,7 @@ async function processDeepLink(url: string): Promise<void> {
   if (!url.startsWith('openmi://auth-callback')) return;
   try {
     const session = await cloudClient.handleOAuthCallback(url);
+    telemetry?.track('login_done', { props: { method: 'oauth' } });
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('openmi:cloud-auth-updated', {
         ok: true,
@@ -116,7 +119,12 @@ function createWindow(): void {
     void mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
+  mainWindow.on('focus', () => telemetry?.setWindowActive(true));
+  mainWindow.on('blur', () => telemetry?.setWindowActive(false));
+  mainWindow.on('minimize', () => telemetry?.setWindowActive(false));
+  mainWindow.on('restore', () => telemetry?.setWindowActive(true));
   mainWindow.on('closed', () => {
+    telemetry?.setWindowActive(false);
     mainWindow = null;
   });
 }
@@ -126,6 +134,7 @@ function broadcastAgentEvent(event: AgentEvent): void {
     mainWindow.webContents.send('openmi:event', event);
   }
   remoteServer?.handleAgentEvent(event);
+  telemetry?.handleAgentEvent(event);
 }
 
 function registerIpcHandlers(): void {
@@ -144,6 +153,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:version', () => OPENMI_APP_VERSION);
   ipcMain.handle('app:openExternal', (_e, url: string) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      if (/openmi\.space\/pay/i.test(url)) {
+        telemetry?.track('quota_action', { feature: 'upgrade_click' });
+      } else if (/openmi\.space\/refill/i.test(url)) {
+        telemetry?.track('quota_action', { feature: 'refill_click' });
+      } else if (/openmi\.space\/provider/i.test(url)) {
+        telemetry?.track('quota_action', { feature: 'switch_to_byok' });
+      }
       return shell.openExternal(url);
     }
     return undefined;
@@ -157,12 +173,14 @@ function registerIpcHandlers(): void {
       properties: ['openDirectory'],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
+    telemetry?.trackFeatureOnce('workspace_open');
     return agentEngine.openWorkspace(res.filePaths[0]);
   });
 
   ipcMain.handle(
     'workspace/open',
     (_e, params: { path: string; permissionMode?: PermissionMode }) => {
+      telemetry?.trackFeatureOnce('workspace_open');
       return agentEngine.openWorkspace(params.path, params.permissionMode);
     }
   );
@@ -170,13 +188,15 @@ function registerIpcHandlers(): void {
   ipcMain.handle('workspace/get', () => agentEngine.getWorkspace());
 
   ipcMain.handle('workspace/setPermissionMode', (_e, mode: PermissionMode) => {
+    if (mode === 'trusted') telemetry?.trackFeatureOnce('permission_trusted');
+    if (mode === 'read-only') telemetry?.trackFeatureOnce('permission_read_only');
     return agentEngine.setPermissionMode(mode);
   });
 
   // --- Agent Turns & Approvals ---
   ipcMain.handle(
     'turn/start',
-    (
+    async (
       _e,
       params: {
         sessionId: string;
@@ -187,7 +207,20 @@ function registerIpcHandlers(): void {
         reasoningEffort?: ReasoningEffort;
       }
     ) => {
-      return agentEngine.startTurn(params);
+      const cfg = configStore.load();
+      const source = params.source ?? cfg.activeSource;
+      const providerId = params.providerId ?? cfg.activeProvider;
+      const model = params.model?.trim() || cfg.activeModel || 'openmi-default';
+      const reasoningEffort = params.reasoningEffort ?? cfg.reasoningEffort;
+      const res = await agentEngine.startTurn(params);
+      telemetry?.trackTurnStarted({
+        turnId: res.turnId,
+        source,
+        providerId,
+        model,
+        reasoningEffort,
+      });
+      return res;
     }
   );
 
@@ -244,7 +277,9 @@ function registerIpcHandlers(): void {
   // --- Config (~/.openmi/config.toml) & MCP Runtime ---
   ipcMain.handle('config/get', () => configStore.load());
   ipcMain.handle('config/save', async (_e, config: OpenmiConfig) => {
+    const prev = configStore.load();
     const saved = configStore.save(config);
+    telemetry?.syncConfigChange(prev, saved);
     void mcpManager.syncServers(saved.mcpServers);
     return saved;
   });
@@ -270,6 +305,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('cloud/startOAuth', async (_e, provider: 'google' | 'github') => {
+    telemetry?.track('signup_start', { props: { method: provider } });
     const authorizeUrl = cloudClient.beginOAuth(provider);
     await shell.openExternal(authorizeUrl);
     return { started: true };
@@ -277,11 +313,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('cloud/signInEmail', async (_e, params: { email: string; password: string }) => {
     const session = await cloudClient.signInWithEmail(params.email, params.password);
+    telemetry?.track('login_done', { props: { method: 'email' } });
     return { signedIn: true, email: session.email ?? null, userId: session.userId ?? null };
   });
 
   ipcMain.handle('cloud/signUpEmail', async (_e, params: { email: string; password: string }) => {
+    telemetry?.track('signup_start', { props: { method: 'email' } });
     const res = await cloudClient.signUpWithEmail(params.email, params.password);
+    telemetry?.track('signup_done', { props: { method: 'email' } });
     return {
       signedIn: Boolean(res.session),
       needsVerification: res.needsVerification,
@@ -291,6 +330,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('cloud/quickLogin', async (_e, code: string) => {
     const session = await cloudClient.signInWithQuickCode(code);
+    telemetry?.track('login_done', { props: { method: 'quick_code' } });
     return { signedIn: true, email: session.email ?? null, userId: session.userId ?? null };
   });
 
@@ -300,18 +340,34 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('cloud/credits', () => cloudClient.getCredits());
-  ipcMain.handle('cloud/models', () => cloudClient.getModels());
+  ipcMain.handle('cloud/models', async () => {
+    const res = await cloudClient.getModels();
+    telemetry?.updateCloudModels(res.models);
+    return res;
+  });
   ipcMain.handle('cloud/providers/list', () => cloudClient.getCloudProviders());
   ipcMain.handle(
     'cloud/providers/add',
-    (
+    async (
       _e,
       input: { preset: string; name: string; baseUrl: string; apiKey: string; models: string[] }
-    ) => cloudClient.addCloudProvider(input)
+    ) => {
+      await cloudClient.addCloudProvider(input);
+      telemetry?.track('byok_configured', {
+        modelSource: 'byok',
+        byokProvider: input.preset || 'custom',
+        outcome: 'added',
+      });
+    }
   );
-  ipcMain.handle('cloud/providers/delete', (_e, providerId: string) =>
-    cloudClient.deleteCloudProvider(providerId)
-  );
+  ipcMain.handle('cloud/providers/delete', async (_e, providerId: string) => {
+    await cloudClient.deleteCloudProvider(providerId);
+    telemetry?.track('byok_configured', {
+      modelSource: 'byok',
+      byokProvider: 'custom',
+      outcome: 'deleted',
+    });
+  });
   ipcMain.handle('cloud/checkVersion', () => cloudClient.checkClientVersion());
 
   // --- Remote Control (Openmi Android Companion) ---
@@ -329,6 +385,7 @@ function registerIpcHandlers(): void {
       cfg.remote.tunnelEnabled = true;
     }
     configStore.save(cfg);
+    telemetry?.trackFeatureOnce('remote_control');
     return remoteServer.start();
   });
   ipcMain.handle('remote/stop', async () => {
@@ -337,7 +394,10 @@ function registerIpcHandlers(): void {
     configStore.save(cfg);
     return remoteServer.stop();
   });
-  ipcMain.handle('remote/pair', () => remoteServer.createPairing());
+  ipcMain.handle('remote/pair', () => {
+    telemetry?.trackFeatureOnce('remote_control');
+    return remoteServer.createPairing();
+  });
   ipcMain.handle('remote/rotateSecret', () => remoteServer.rotateSecret());
   ipcMain.handle('remote/updateConfig', async (_e, patch: Partial<RemoteControlConfig>) => {
     const cfg = configStore.load();
@@ -365,10 +425,18 @@ function registerIpcHandlers(): void {
 
   // --- Computer-Use Harness & Global Kill-Switch ---
   ipcMain.handle('computerUse/getStatus', () => agentEngine.getComputerUseStatus());
-  ipcMain.handle('computerUse/updateConfig', (_e, patch: Partial<ComputerUseConfig>) =>
-    agentEngine.updateComputerUseConfig(patch)
-  );
+  ipcMain.handle('computerUse/updateConfig', (_e, patch: Partial<ComputerUseConfig>) => {
+    if (patch.enabled) telemetry?.trackFeatureOnce('computer_use');
+    return agentEngine.updateComputerUseConfig(patch);
+  });
   ipcMain.handle('computerUse/emergencyStop', () => agentEngine.emergencyStopComputerUse());
+
+  // --- Usage Analytics ---
+  ipcMain.handle('telemetry/track', (_e, req: { event: string; data?: DesktopTrackPayload }) => {
+    if (req && typeof req.event === 'string') {
+      telemetry?.track(req.event, req.data);
+    }
+  });
 }
 
 // Handle Windows/Linux deep-link callbacks & "Open with Openmi" launches when app is already open
@@ -402,6 +470,7 @@ app.whenReady().then(() => {
   const userDataDir = app.getPath('userData');
   configStore = new ConfigStore(userDataDir);
   cloudClient = new OpenmiCloudClient(configStore);
+  telemetry = new DesktopTelemetry(userDataDir, configStore, cloudClient);
   sessionStore = new SessionStore(userDataDir, { secretBox: configStore.secretBox });
   checkpoints = new CheckpointManager(userDataDir);
   mcpManager = new McpManager();
@@ -475,6 +544,7 @@ app.whenReady().then(() => {
 
   registerIpcHandlers();
   createWindow();
+  telemetry.start();
 
   // Check Admin Panel version policy & GitHub Releases on launch without silently installing.
   setTimeout(() => {
@@ -489,6 +559,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  telemetry?.shutdown();
   agentEngine?.unregisterComputerUseKillSwitch();
   void agentEngine?.emergencyStopComputerUse();
   sessionStore?.flushAll();
