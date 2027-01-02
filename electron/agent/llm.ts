@@ -738,16 +738,13 @@ async function streamOpenmiCloud(
             waitSecs,
             tier: 'cooldown',
             pool: code,
-            reason: code === 'queue_full' ? 'Queue full' : 'Provider rate limit',
+            reason: 'In queue',
             attempt: rateLimitAttempt,
             startedAtMs: ensureQueueStart(),
             isEstimatedPosition: serverPos == null,
           });
           const prefix = queueWait.isEstimatedPosition ? `Est. Queue #${pos}` : `Queue #${pos}`;
-          callbacks.onStatus?.(
-            `${prefix} · ${queueWait.reason} · retrying in ${waitSecs}s…`,
-            queueWait
-          );
+          callbacks.onStatus?.(prefix, queueWait);
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
         }
@@ -765,24 +762,18 @@ async function streamOpenmiCloud(
             opts.persistentRetry
           );
           const pos = serverPos ?? estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt);
-          const reason = res.status === 408 || res.status === 504 || res.status === 524
-            ? 'Provider timed out'
-            : 'Provider busy';
           const queueWait = buildQueueWait({
             position: pos,
             waitSecs,
             tier: 'retrying',
             pool: code,
-            reason,
+            reason: 'In queue',
             attempt: transientAttempt,
             startedAtMs: ensureQueueStart(),
             isEstimatedPosition: serverPos == null,
           });
           const prefix = queueWait.isEstimatedPosition ? `Est. Queue #${pos}` : `Queue #${pos}`;
-          callbacks.onStatus?.(
-            `${prefix} · ${reason} (HTTP ${res.status}) · retrying in ${waitSecs}s…`,
-            queueWait
-          );
+          callbacks.onStatus?.(prefix, queueWait);
           await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
           continue;
         }
@@ -851,7 +842,7 @@ async function streamOpenmiCloud(
               startedAtMs: ensureQueueStart(),
               isEstimatedPosition: false,
             });
-            callbacks.onStatus?.(`Queue #${pos} · Est. ~${estSec}s`, queueWait);
+            callbacks.onStatus?.(`Queue #${pos}`, queueWait);
           } else {
             clearQueueState();
           }
@@ -966,21 +957,17 @@ async function streamOpenmiCloud(
         transientAttempt++;
         const waitSecs = computeRetryWaitSecs(transientAttempt, null, 15, false, opts.persistentRetry);
         const pos = estimateQueuePosition(lastServerPosition, waitSecs, transientAttempt);
-        const reason = err instanceof StreamIdleTimeoutError ? 'Provider timed out' : 'Reconnecting';
         const queueWait = buildQueueWait({
           position: pos,
           waitSecs,
           tier: 'retrying',
           pool: err instanceof StreamIdleTimeoutError ? 'idle_timeout' : 'network_retry',
-          reason,
+          reason: 'In queue',
           attempt: transientAttempt,
           startedAtMs: ensureQueueStart(),
           isEstimatedPosition: true,
         });
-        callbacks.onStatus?.(
-          `Est. Queue #${pos} · ${reason} · retrying in ${waitSecs}s…`,
-          queueWait
-        );
+        callbacks.onStatus?.(`Est. Queue #${pos}`, queueWait);
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       }
@@ -1010,10 +997,7 @@ async function streamOpenmiCloud(
         startedAtMs: ensureQueueStart(),
         isEstimatedPosition: false,
       });
-      callbacks.onStatus?.(
-        `Queue #${pos} · retrying in ${handoffRetrySec}s…`,
-        queueWait
-      );
+      callbacks.onStatus?.(`Queue #${pos}`, queueWait);
       await sleepAbortable(handoffRetrySec * opts.retryDelayUnitMs, callbacks.signal);
       continue;
     }
@@ -1029,21 +1013,17 @@ async function streamOpenmiCloud(
         opts.persistentRetry
       );
       const pos = estimateQueuePosition(lastServerPosition, waitSecs, attempt);
-      const reason = transientSseRetry.isRateLimit ? 'Provider rate limit' : 'Provider busy / timed out';
       const queueWait = buildQueueWait({
         position: pos,
         waitSecs,
         tier: transientSseRetry.isRateLimit ? 'cooldown' : 'retrying',
         pool: transientSseRetry.code,
-        reason,
+        reason: 'In queue',
         attempt,
         startedAtMs: ensureQueueStart(),
         isEstimatedPosition: true,
       });
-      callbacks.onStatus?.(
-        `Est. Queue #${pos} · ${reason} · retrying in ${waitSecs}s…`,
-        queueWait
-      );
+      callbacks.onStatus?.(`Est. Queue #${pos}`, queueWait);
       await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
       continue;
     }
@@ -1063,15 +1043,12 @@ async function streamOpenmiCloud(
           waitSecs,
           tier: 'retrying',
           pool: 'stream_truncated',
-          reason: 'Stream closed early',
+          reason: 'In queue',
           attempt: transientAttempt,
           startedAtMs: ensureQueueStart(),
           isEstimatedPosition: true,
         });
-        callbacks.onStatus?.(
-          `Est. Queue #${pos} · Stream closed early · retrying in ${waitSecs}s…`,
-          queueWait
-        );
+        callbacks.onStatus?.(`Est. Queue #${pos}`, queueWait);
         await sleepAbortable(waitSecs * opts.retryDelayUnitMs, callbacks.signal);
         continue;
       } else {

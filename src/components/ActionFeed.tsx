@@ -75,11 +75,13 @@ const QueueWaitCard: React.FC<{
   const showUpgradePrompt = isFreePlan && elapsedSec >= QUEUE_UPGRADE_PROMPT_THRESHOLD_SEC;
 
   const posBadge = info.isEstimatedPosition ? `Est. #${info.position}` : `#${info.position}`;
-  const reasonText = info.reason || 'In queue';
-  const countdownText =
-    remainingSec > 0
-      ? `Next retry in ${formatQueueDuration(remainingSec)}`
-      : 'Connecting to provider…';
+  const trimmedReason = (info.reason || '').trim();
+  const hasProviderReason = trimmedReason.length > 0 && trimmedReason.toLowerCase() !== 'in queue';
+  const subtitleText = hasProviderReason
+    ? `${trimmedReason} · ${
+        remainingSec > 0 ? `Next retry in ${formatQueueDuration(remainingSec)}` : 'Connecting…'
+      }${elapsedSec >= 5 ? ` · Waited ${formatQueueDuration(elapsedSec)}` : ''}`
+    : 'Waiting in queue';
 
   return (
     <div className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-3.5 py-2.5 space-y-2">
@@ -93,15 +95,14 @@ const QueueWaitCard: React.FC<{
             <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)]">
               {posBadge}
             </span>
-            {info.attempt > 1 && (
+            {hasProviderReason && info.attempt > 1 && (
               <span className="text-[11px] text-[var(--status-warning-text)] opacity-75">
                 · Try #{info.attempt}
               </span>
             )}
           </div>
           <div className="text-xs text-[var(--status-warning-text)] opacity-90">
-            {reasonText} · {countdownText}
-            {elapsedSec >= 5 ? ` · Waited ${formatQueueDuration(elapsedSec)}` : ''}
+            {subtitleText}
           </div>
         </div>
       </div>

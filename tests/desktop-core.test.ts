@@ -1261,7 +1261,8 @@ test('LLM Streaming: keeps retrying slow providers across 408/500/524/headers ti
     assert.equal(attempt, 6);
     assert.equal(res.text, 'Recovered after 5 slow failures!');
     assert.equal(res.finishReason, 'stop');
-    assert.ok(statuses.some((s) => typeof s === 'string' && s.includes('retrying')));
+    assert.ok(statuses.some((s) => typeof s === 'string' && s.includes('Queue #')));
+    assert.ok(statuses.every((s) => s === null || !/provider|rate limit|timed out|busy|http|retrying|waited|~\d+s/i.test(s)));
     assert.equal(statuses[statuses.length - 1], null);
   } finally {
     mockServer.closeAllConnections();
@@ -2372,6 +2373,7 @@ test('LLM Streaming (persistentRetry): parses Retry-After, estimates queue posit
     assert.ok(nonNullWaits.length >= 4);
     assert.equal(nonNullWaits[0].isEstimatedPosition, true);
     assert.ok(nonNullWaits[0].position >= 1);
+    assert.ok(nonNullWaits.every((q) => q.reason === 'In queue'));
     const serverHandoffWait = nonNullWaits.find((q) => !q.isEstimatedPosition);
     assert.ok(serverHandoffWait);
     assert.equal(serverHandoffWait.position, 3);
